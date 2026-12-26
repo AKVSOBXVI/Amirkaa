@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build Debug APK
@@ -32,3 +35,35 @@ jobs:
           name: ghadd-albasar-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Publish Debug APK to GitHub Releases
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          APK_FILES=(app/build/outputs/apk/debug/*.apk)
+          if [ ${#APK_FILES[@]} -eq 0 ]; then
+            echo "No APK found in app/build/outputs/apk/debug/"
+            exit 1
+          fi
+
+          if gh release view debug-latest >/dev/null 2>&1; then
+            while IFS= read -r asset; do
+              [ -n "$asset" ] && gh release delete-asset debug-latest "$asset" --yes
+            done < <(gh release view debug-latest --json assets -q '.assets[].name')
+            gh release edit debug-latest \
+              --title "Latest Debug APK" \
+              --notes "أحدث نسخة Debug APK مبنية تلقائياً من الفرع (${GITHUB_REF_NAME})." \
+              --target "${GITHUB_SHA}"
+          else
+            gh release create debug-latest \
+              --title "Latest Debug APK" \
+              --notes "أحدث نسخة Debug APK مبنية تلقائياً من الفرع (${GITHUB_REF_NAME})." \
+              --target "${GITHUB_SHA}"
+          fi
+
+          gh release upload debug-latest "${APK_FILES[@]}" --clobber
