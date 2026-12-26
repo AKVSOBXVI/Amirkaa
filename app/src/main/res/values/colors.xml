@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="charcoal_primary">#FF222227</color>
+    <color name="charcoal_dark">#FF000000</color>
+    <color name="active_shield_red">#FFEF4444</color>
+</resources>
