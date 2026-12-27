@@ -18,7 +18,8 @@ enum class BlurRenderMode {
 /**
  * Output region after multi-person proximity clustering:
  * - Close or overlapping targets merge into ONE continuous unified region (zero gaps, zero flicker).
- * - Separated targets remain strictly independent individual masks.
+ * - Separated targets remain strictly independent individual masks carrying each face's exact
+ *   identity orientation (`rollAngleDeg`, `yawAngleDeg`), scale velocities, and contour.
  */
 data class GroupedBlurRegion(
     val groupId: String,
@@ -30,7 +31,11 @@ data class GroupedBlurRegion(
     val requiredIntensity: Float = 0.85f,
     val isStaticFrozen: Boolean = false,
     val velocityX: Float = 0f,
-    val velocityY: Float = 0f
+    val velocityY: Float = 0f,
+    val rollAngleDeg: Float = 0f,
+    val yawAngleDeg: Float = 0f,
+    val velocityW: Float = 0f,
+    val velocityH: Float = 0f
 )
 
 /**
@@ -62,7 +67,9 @@ object MultiPersonMaskGrouper {
                     requiredIntensity = if (m.isOverrideLingerieBody) 1.0f else m.requiredBlurIntensity,
                     isStaticFrozen = m.isStaticFrozen,
                     velocityX = m.velocityX,
-                    velocityY = m.velocityY
+                    velocityY = m.velocityY,
+                    rollAngleDeg = m.headEulerAngleZ,
+                    yawAngleDeg = m.headEulerAngleY
                 )
             )
         }
@@ -77,6 +84,8 @@ object MultiPersonMaskGrouper {
             var allStatic = true
             var sumVx = 0f
             var sumVy = 0f
+            var sumRoll = 0f
+            var sumYaw = 0f
             for (m in members) {
                 union.union(m.targetNormBounds)
                 if (m.isOverrideLingerieBody) hasOverride = true
@@ -84,6 +93,8 @@ object MultiPersonMaskGrouper {
                 if (!m.isStaticFrozen) allStatic = false
                 sumVx += m.velocityX
                 sumVy += m.velocityY
+                sumRoll += m.headEulerAngleZ
+                sumYaw += m.headEulerAngleY
             }
             val clamped = RectF(
                 union.left.coerceIn(0f, 1f),
@@ -92,6 +103,7 @@ object MultiPersonMaskGrouper {
                 union.bottom.coerceIn(0f, 1f)
             )
             val contour = if (members.size == 1) members[0].targetNormContour else emptyList()
+            val single = members.size == 1
             GroupedBlurRegion(
                 groupId = if (sortedIds.size == 1) sortedIds[0].toString() else "grp_${sortedIds.joinToString("_")}",
                 memberIds = sortedIds.map { it.toString() },
@@ -102,7 +114,9 @@ object MultiPersonMaskGrouper {
                 requiredIntensity = if (hasOverride) 1.0f else maxIntensity.coerceIn(0.25f, 1.0f),
                 isStaticFrozen = allStatic,
                 velocityX = if (allStatic) 0f else sumVx / members.size,
-                velocityY = if (allStatic) 0f else sumVy / members.size
+                velocityY = if (allStatic) 0f else sumVy / members.size,
+                rollAngleDeg = if (single) members[0].headEulerAngleZ else sumRoll / members.size,
+                yawAngleDeg = if (single) members[0].headEulerAngleY else sumYaw / members.size
             )
         }
     }
@@ -120,12 +134,17 @@ object MultiPersonMaskGrouper {
                     groupId = f.trackId,
                     memberIds = listOf(f.trackId),
                     bounds = RectF(f.unifiedBounds),
+                    contour = f.contour,
                     isMergedGroup = false,
                     isOverrideLingerieBody = f.isOverrideLingerieBody,
                     requiredIntensity = if (f.isOverrideLingerieBody) 1.0f else 0.85f,
                     isStaticFrozen = f.isStaticFrozen,
                     velocityX = f.velocityX,
-                    velocityY = f.velocityY
+                    velocityY = f.velocityY,
+                    rollAngleDeg = f.rollAngleDeg,
+                    yawAngleDeg = f.yawAngleDeg,
+                    velocityW = f.velocityW,
+                    velocityH = f.velocityH
                 )
             )
         }
@@ -139,13 +158,22 @@ object MultiPersonMaskGrouper {
             var allStatic = true
             var sumVx = 0f
             var sumVy = 0f
+            var sumVw = 0f
+            var sumVh = 0f
+            var sumRoll = 0f
+            var sumYaw = 0f
             for (m in members) {
                 union.union(m.unifiedBounds)
                 if (m.isOverrideLingerieBody) hasOverride = true
                 if (!m.isStaticFrozen) allStatic = false
                 sumVx += m.velocityX
                 sumVy += m.velocityY
+                sumVw += m.velocityW
+                sumVh += m.velocityH
+                sumRoll += m.rollAngleDeg
+                sumYaw += m.yawAngleDeg
             }
+            val single = members.size == 1
             GroupedBlurRegion(
                 groupId = if (sortedIds.size == 1) sortedIds[0] else "grp_${sortedIds.joinToString("_")}",
                 memberIds = sortedIds,
@@ -155,12 +183,17 @@ object MultiPersonMaskGrouper {
                     union.right.coerceIn(0f, 1f),
                     union.bottom.coerceIn(0f, 1f)
                 ),
+                contour = if (single) members[0].contour else emptyList(),
                 isMergedGroup = members.size > 1,
                 isOverrideLingerieBody = hasOverride,
                 requiredIntensity = if (hasOverride) 1.0f else 0.85f,
                 isStaticFrozen = allStatic,
                 velocityX = if (allStatic) 0f else sumVx / members.size,
-                velocityY = if (allStatic) 0f else sumVy / members.size
+                velocityY = if (allStatic) 0f else sumVy / members.size,
+                rollAngleDeg = if (single) members[0].rollAngleDeg else sumRoll / members.size,
+                yawAngleDeg = if (single) members[0].yawAngleDeg else sumYaw / members.size,
+                velocityW = if (allStatic) 0f else sumVw / members.size,
+                velocityH = if (allStatic) 0f else sumVh / members.size
             )
         }
     }

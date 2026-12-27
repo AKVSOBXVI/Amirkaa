@@ -1,11 +1,16 @@
 package com.aistudio.ghaddalbasar.khfpzm.ai
 
+import android.graphics.PointF
 import android.graphics.RectF
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Snapshot emitted by [SingleLayerBlurCoordinator] for VSYNC-aligned rendering.
- * Always targets [ActiveBlurLayer.LAYER_A] with unified normalized `[0..1]` bounds per TrackID.
+ * Always targets [ActiveBlurLayer.LAYER_A] with unified normalized `[0..1]` bounds,
+ * head roll/yaw orientation, scale velocities, and contour anchored to a single TrackID.
  */
 data class SingleLayerFrame(
     val trackId: String,
@@ -16,16 +21,26 @@ data class SingleLayerFrame(
     val velocityY: Float = 0f,
     val isStaticFrozen: Boolean = false,
     val isPredictedHold: Boolean = false,
-    val isOverrideLingerieBody: Boolean = false
+    val isOverrideLingerieBody: Boolean = false,
+    val rollAngleDeg: Float = 0f,
+    val yawAngleDeg: Float = 0f,
+    val velocityW: Float = 0f,
+    val velocityH: Float = 0f,
+    val contour: List<PointF> = emptyList()
 )
 
 /**
- * Single-layer (`LAYER_A` only) blur coordinator designed to eliminate layer-switching flicker,
- * frame-drop jumps, and empty-space ghost masks:
+ * Identity-bound single-layer (`LAYER_A` only) face blur coordinator:
  * - Strictly requires a real non-blank, non-negative `trackId` and valid finite non-empty bounds.
- * - Freezes exact bounds (`velocity = 0`) inside the static deadzone for zero jitter on still images.
- * - Uses light bounded velocity prediction strictly within [holdTimeoutMs] across transient 1-2 frame misses.
- * - Clears state and returns `null` immediately once [holdTimeoutMs] expires (zero orphan masks in empty space,
+ * - Uses scale-adaptive deadzones so BOTH close-up and distant faces freeze rock-steady when still
+ *   yet wake up immediately when moving even a small fraction of their own width.
+ * - Uses adaptive speed-aware smoothing (One-Euro-inspired): calm damping for slow motion (zero shake),
+ *   crisp tracking for fast movement, and instant reversal snap (zero overshoot lag).
+ * - Tracks center position `(cx, cy)`, size `(w, h)` with scale velocities `(velocityW, velocityH)`,
+ *   head roll/tilt (`rollAngleDeg`), yaw (`yawAngleDeg`), and smoothed contour points bound strictly
+ *   to the face identity.
+ * - Holds briefly across transient 1-2 frame misses strictly within [holdTimeoutMs] with bounded
+ *   position+scale prediction, then clears all state immediately (zero orphan masks or stale residue,
  *   even for `OVERRIDE_LINGERIE_BODY`).
  */
 class SingleLayerBlurCoordinator(
@@ -33,13 +48,20 @@ class SingleLayerBlurCoordinator(
     private val staticCenterDeadzone: Float = FocusedGenderBlurEngine.STATIC_CENTER_DEADZONE,
     private val staticSizeDeadzone: Float = FocusedGenderBlurEngine.STATIC_SIZE_DEADZONE,
     private val maxPredictShiftNorm: Float = FocusedGenderBlurEngine.MAX_TEMP_MISS_SHIFT_NORM,
-    private val followAlpha: Float = 0.90f
+    private val followAlpha: Float = 0.90f,
+    private val rollDeadzoneDeg: Float = DEFAULT_ROLL_DEADZONE_DEG,
+    private val maxPredictScaleDelta: Float = DEFAULT_MAX_PREDICT_SCALE_DELTA
 ) {
     private val lastBounds = RectF()
     private var hasTarget = false
     private var lastGoodTimestampMs = 0L
     private var velocityX = 0f
     private var velocityY = 0f
+    private var velocityW = 0f
+    private var velocityH = 0f
+    private var lastRollDeg = 0f
+    private var lastYawDeg = 0f
+    private var lastContour: List<PointF> = emptyList()
     private var isStaticFrozen = false
     private var lastTrackId = ""
     private var lastOverride = false
@@ -49,7 +71,10 @@ class SingleLayerBlurCoordinator(
         detectedBounds: RectF?,
         nowMs: Long,
         isStaticFrame: Boolean = false,
-        isOverrideLingerieBody: Boolean = false
+        isOverrideLingerieBody: Boolean = false,
+        rollAngleDeg: Float = 0f,
+        yawAngleDeg: Float = 0f,
+        contour: List<PointF> = emptyList()
     ): SingleLayerFrame? {
         if (!isRealTrackId(trackId)) {
             return null
@@ -58,10 +83,19 @@ class SingleLayerBlurCoordinator(
         val validFresh = detectedBounds != null && isValidFiniteNonEmptyRect(detectedBounds)
         if (validFresh) {
             val incoming = clampNormalizedRect(detectedBounds)
+            val safeRoll = if (rollAngleDeg.isFinite()) rollAngleDeg.coerceIn(-45f, 45f) else 0f
+            val safeYaw = if (yawAngleDeg.isFinite()) yawAngleDeg.coerceIn(-60f, 60f) else 0f
+            val validContour = sanitizeContour(contour)
+
             if (!hasTarget || lastTrackId != trackId) {
                 lastBounds.set(incoming)
                 velocityX = 0f
                 velocityY = 0f
+                velocityW = 0f
+                velocityH = 0f
+                lastRollDeg = safeRoll
+                lastYawDeg = safeYaw
+                lastContour = validContour
                 isStaticFrozen = isStaticFrame
                 lastTrackId = trackId
                 hasTarget = true
@@ -70,35 +104,79 @@ class SingleLayerBlurCoordinator(
             } else {
                 val dx = incoming.centerX() - lastBounds.centerX()
                 val dy = incoming.centerY() - lastBounds.centerY()
-                val dw = abs(incoming.width() - lastBounds.width())
-                val dh = abs(incoming.height() - lastBounds.height())
+                val dw = incoming.width() - lastBounds.width()
+                val dh = incoming.height() - lastBounds.height()
+                val dRoll = safeRoll - lastRollDeg
+
+                // Scale-adaptive deadzone so distant small faces stay responsive while close-up faces stay steady.
+                val refSize = max(incoming.width(), incoming.height()).coerceAtLeast(0.02f)
+                val effCenterDz = effectiveCenterDeadzone(staticCenterDeadzone, refSize)
+                val effSizeDz = effectiveSizeDeadzone(staticSizeDeadzone, refSize)
+
                 val insideDeadzone = isStaticFrame || (
-                    abs(dx) < staticCenterDeadzone &&
-                        abs(dy) < staticCenterDeadzone &&
-                        dw < staticSizeDeadzone &&
-                        dh < staticSizeDeadzone
+                    abs(dx) < effCenterDz &&
+                        abs(dy) < effCenterDz &&
+                        abs(dw) < effSizeDz &&
+                        abs(dh) < effSizeDz &&
+                        abs(dRoll) < rollDeadzoneDeg
                     )
+
                 if (insideDeadzone) {
-                    // Static image / deadzone: completely freeze exact bounds with zero velocity.
+                    // Static face / deadzone: freeze exact bounds, size, tilt, and contour with zero velocity.
                     velocityX = 0f
                     velocityY = 0f
+                    velocityW = 0f
+                    velocityH = 0f
                     isStaticFrozen = true
                 } else {
                     val dtSec = ((nowMs - lastGoodTimestampMs).coerceIn(SYNC_INTERVAL_MS, 500L)) / 1000f
                     val rawVx = (dx / dtSec).coerceIn(-3.0f, 3.0f)
                     val rawVy = (dy / dtSec).coerceIn(-3.0f, 3.0f)
+                    val rawVw = (dw / dtSec).coerceIn(-2.0f, 2.0f)
+                    val rawVh = (dh / dtSec).coerceIn(-2.0f, 2.0f)
+
                     val reversedX = velocityX * rawVx < 0f
                     val reversedY = velocityY * rawVy < 0f
+                    val reversedW = velocityW * rawVw < 0f
+                    val reversedH = velocityH * rawVh < 0f
+
                     // Immediately flip velocity on back-and-forth reversals to eliminate overshoot lag.
-                    velocityX = if (reversedX) rawVx else velocityX * 0.45f + rawVx * 0.55f
-                    velocityY = if (reversedY) rawVy else velocityY * 0.45f + rawVy * 0.55f
+                    velocityX = if (reversedX) rawVx else velocityX * 0.40f + rawVx * 0.60f
+                    velocityY = if (reversedY) rawVy else velocityY * 0.40f + rawVy * 0.60f
+                    velocityW = if (reversedW) rawVw else velocityW * 0.40f + rawVw * 0.60f
+                    velocityH = if (reversedH) rawVh else velocityH * 0.40f + rawVh * 0.60f
                     isStaticFrozen = false
-                    val alpha = if (reversedX || reversedY) 1.0f else followAlpha.coerceIn(0.10f, 1.0f)
-                    val l = (lastBounds.left + (incoming.left - lastBounds.left) * alpha).coerceIn(0f, 1f)
-                    val t = (lastBounds.top + (incoming.top - lastBounds.top) * alpha).coerceIn(0f, 1f)
-                    val r = (lastBounds.right + (incoming.right - lastBounds.right) * alpha).coerceIn(l, 1f)
-                    val b = (lastBounds.bottom + (incoming.bottom - lastBounds.bottom) * alpha).coerceIn(t, 1f)
+
+                    val speedNorm = hypot(rawVx.toDouble(), rawVy.toDouble()).toFloat() +
+                        0.5f * hypot(rawVw.toDouble(), rawVh.toDouble()).toFloat()
+                    val isReversal = reversedX || reversedY || reversedW || reversedH
+                    val alpha = resolveAdaptiveSmoothingAlpha(
+                        baseAlpha = followAlpha,
+                        speedNormPerSec = speedNorm,
+                        isReversal = isReversal
+                    )
+
+                    // Smooth in center-size space so approaching/receding zoom stays centered on the face.
+                    val newCx = lastBounds.centerX() + dx * alpha
+                    val newCy = lastBounds.centerY() + dy * alpha
+                    val newW = (lastBounds.width() + dw * alpha).coerceIn(0.004f, 1.0f)
+                    val newH = (lastBounds.height() + dh * alpha).coerceIn(0.004f, 1.0f)
+                    val l = (newCx - newW * 0.5f).coerceIn(0f, 1f)
+                    val t = (newCy - newH * 0.5f).coerceIn(0f, 1f)
+                    val r = (newCx + newW * 0.5f).coerceIn(l, 1f)
+                    val b = (newCy + newH * 0.5f).coerceIn(t, 1f)
                     lastBounds.set(l, t, r, b)
+
+                    val rollAlpha = if (abs(dRoll) >= 8f) 0.92f else alpha
+                    lastRollDeg = (lastRollDeg + dRoll * rollAlpha).coerceIn(-45f, 45f)
+                    lastYawDeg = (lastYawDeg + (safeYaw - lastYawDeg) * rollAlpha).coerceIn(-60f, 60f)
+
+                    if (validContour.isNotEmpty()) {
+                        lastContour = smoothContour(lastContour, validContour, alpha)
+                    } else if (lastContour.isNotEmpty() && (abs(dx) > effCenterDz || abs(dw) > effSizeDz)) {
+                        // Keep existing contour aligned with the updated face rect if this frame omitted contour points.
+                        lastContour = emptyList()
+                    }
                 }
                 lastGoodTimestampMs = nowMs
                 lastOverride = lastOverride || isOverrideLingerieBody
@@ -113,7 +191,12 @@ class SingleLayerBlurCoordinator(
                 velocityY = velocityY,
                 isStaticFrozen = isStaticFrozen,
                 isPredictedHold = false,
-                isOverrideLingerieBody = lastOverride
+                isOverrideLingerieBody = lastOverride,
+                rollAngleDeg = lastRollDeg,
+                yawAngleDeg = lastYawDeg,
+                velocityW = velocityW,
+                velocityH = velocityH,
+                contour = lastContour.map { PointF(it.x, it.y) }
             )
         }
 
@@ -127,17 +210,33 @@ class SingleLayerBlurCoordinator(
             return null
         }
 
-        val predicted = if (isStaticFrozen || (abs(velocityX) < 1e-4f && abs(velocityY) < 1e-4f)) {
-            RectF(lastBounds)
+        val hasMotion = !isStaticFrozen && (
+            abs(velocityX) >= 1e-4f ||
+                abs(velocityY) >= 1e-4f ||
+                abs(velocityW) >= 1e-4f ||
+                abs(velocityH) >= 1e-4f
+            )
+        val predicted: RectF
+        val predictedContour: List<PointF>
+        if (!hasMotion) {
+            predicted = RectF(lastBounds)
+            predictedContour = lastContour.map { PointF(it.x, it.y) }
         } else {
             val dtSec = (elapsedMs.coerceAtMost(FocusedGenderBlurEngine.MAX_TEMP_MISS_PREDICT_MS)) / 1000f
             val dx = (velocityX * dtSec).coerceIn(-maxPredictShiftNorm, maxPredictShiftNorm)
             val dy = (velocityY * dtSec).coerceIn(-maxPredictShiftNorm, maxPredictShiftNorm)
-            val l = (lastBounds.left + dx).coerceIn(0f, 1f)
-            val t = (lastBounds.top + dy).coerceIn(0f, 1f)
-            val r = (lastBounds.right + dx).coerceIn(l, 1f)
-            val b = (lastBounds.bottom + dy).coerceIn(t, 1f)
-            RectF(l, t, r, b)
+            val dW = (velocityW * dtSec).coerceIn(-maxPredictScaleDelta, maxPredictScaleDelta)
+            val dH = (velocityH * dtSec).coerceIn(-maxPredictScaleDelta, maxPredictScaleDelta)
+            val predCx = lastBounds.centerX() + dx
+            val predCy = lastBounds.centerY() + dy
+            val predW = (lastBounds.width() + dW).coerceIn(0.004f, 1.0f)
+            val predH = (lastBounds.height() + dH).coerceIn(0.004f, 1.0f)
+            val l = (predCx - predW * 0.5f).coerceIn(0f, 1f)
+            val t = (predCy - predH * 0.5f).coerceIn(0f, 1f)
+            val r = (predCx + predW * 0.5f).coerceIn(l, 1f)
+            val b = (predCy + predH * 0.5f).coerceIn(t, 1f)
+            predicted = RectF(l, t, r, b)
+            predictedContour = transformContour(lastContour, lastBounds, predicted)
         }
         if (predicted.width() <= 0f || predicted.height() <= 0f) {
             reset()
@@ -153,7 +252,12 @@ class SingleLayerBlurCoordinator(
             velocityY = if (isStaticFrozen) 0f else velocityY,
             isStaticFrozen = isStaticFrozen,
             isPredictedHold = true,
-            isOverrideLingerieBody = lastOverride
+            isOverrideLingerieBody = lastOverride,
+            rollAngleDeg = lastRollDeg,
+            yawAngleDeg = lastYawDeg,
+            velocityW = if (isStaticFrozen) 0f else velocityW,
+            velocityH = if (isStaticFrozen) 0f else velocityH,
+            contour = predictedContour
         )
     }
 
@@ -163,6 +267,11 @@ class SingleLayerBlurCoordinator(
         lastGoodTimestampMs = 0L
         velocityX = 0f
         velocityY = 0f
+        velocityW = 0f
+        velocityH = 0f
+        lastRollDeg = 0f
+        lastYawDeg = 0f
+        lastContour = emptyList()
         isStaticFrozen = false
         lastTrackId = ""
         lastOverride = false
@@ -173,6 +282,40 @@ class SingleLayerBlurCoordinator(
         const val SYNC_INTERVAL_MS = 10L
         const val SYNC_INTERVAL_NANOS = 10_000_000L
         const val DEFAULT_HOLD_TIMEOUT_MS = 220L
+        const val DEFAULT_ROLL_DEADZONE_DEG = 1.6f
+        const val DEFAULT_MAX_PREDICT_SCALE_DELTA = 0.08f
+
+        /**
+         * Scale-adaptive center deadzone so tiny distant faces don't lag behind while
+         * close-up faces stay completely free of micro-jitter.
+         */
+        fun effectiveCenterDeadzone(baseDeadzone: Float, refFaceSizeNorm: Float): Float =
+            min(baseDeadzone, max(0.0018f, refFaceSizeNorm * 0.025f))
+
+        /**
+         * Scale-adaptive size deadzone matched to the face's own normalized dimension.
+         */
+        fun effectiveSizeDeadzone(baseDeadzone: Float, refFaceSizeNorm: Float): Float =
+            min(baseDeadzone, max(0.0025f, refFaceSizeNorm * 0.035f))
+
+        /**
+         * One-Euro-inspired adaptive smoothing factor:
+         * - Slow motion -> smooth damping to suppress sensor jitter.
+         * - Fast motion -> responsive high alpha to eliminate trailing lag.
+         * - Direction reversal -> instant snap (`1.0f`) to eliminate overshoot.
+         */
+        fun resolveAdaptiveSmoothingAlpha(
+            baseAlpha: Float,
+            speedNormPerSec: Float,
+            isReversal: Boolean
+        ): Float {
+            if (isReversal) return 1.0f
+            val clampedBase = baseAlpha.coerceIn(0.10f, 1.0f)
+            val lowAlpha = min(clampedBase, 0.68f)
+            val highAlpha = max(clampedBase, 0.94f)
+            val t = ((speedNormPerSec - 0.12f) / 1.10f).coerceIn(0f, 1f)
+            return (lowAlpha + (highAlpha - lowAlpha) * t).coerceIn(0.10f, 1.0f)
+        }
 
         /**
          * Computes VSYNC pacing interval aligned to the device refresh rate (~60Hz..144Hz),
@@ -204,6 +347,53 @@ class SingleLayerBlurCoordinator(
             val r = rect.right.coerceIn(l, 1f)
             val b = rect.bottom.coerceIn(t, 1f)
             return RectF(l, t, r, b)
+        }
+
+        private fun sanitizeContour(points: List<PointF>): List<PointF> {
+            if (points.size < 3) return emptyList()
+            val out = ArrayList<PointF>(points.size)
+            for (pt in points) {
+                if (pt.x.isFinite() && pt.y.isFinite()) {
+                    out.add(PointF(pt.x.coerceIn(0f, 1f), pt.y.coerceIn(0f, 1f)))
+                }
+            }
+            return if (out.size >= 3) out else emptyList()
+        }
+
+        private fun smoothContour(prev: List<PointF>, next: List<PointF>, alpha: Float): List<PointF> {
+            if (prev.size != next.size || prev.size < 3) {
+                return next.map { PointF(it.x, it.y) }
+            }
+            val out = ArrayList<PointF>(next.size)
+            for (i in next.indices) {
+                val p = prev[i]
+                val n = next[i]
+                out.add(
+                    PointF(
+                        (p.x + (n.x - p.x) * alpha).coerceIn(0f, 1f),
+                        (p.y + (n.y - p.y) * alpha).coerceIn(0f, 1f)
+                    )
+                )
+            }
+            return out
+        }
+
+        fun transformContour(points: List<PointF>, from: RectF, to: RectF): List<PointF> {
+            if (points.size < 3 || from.width() <= 1e-4f || from.height() <= 1e-4f) {
+                return emptyList()
+            }
+            val sx = to.width() / from.width()
+            val sy = to.height() / from.height()
+            val fcx = from.centerX()
+            val fcy = from.centerY()
+            val tcx = to.centerX()
+            val tcy = to.centerY()
+            return points.map { pt ->
+                PointF(
+                    (tcx + (pt.x - fcx) * sx).coerceIn(0f, 1f),
+                    (tcy + (pt.y - fcy) * sy).coerceIn(0f, 1f)
+                )
+            }
         }
     }
 }

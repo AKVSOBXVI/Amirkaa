@@ -115,7 +115,8 @@ object BlurRenderer {
                 intensity = effectiveIntensity,
                 grayscale = grayscale,
                 renderMode = renderMode,
-                isMergedGroup = group.isMergedGroup
+                isMergedGroup = group.isMergedGroup,
+                rollAngleDeg = group.rollAngleDeg
             )
         }
         return result
@@ -143,16 +144,31 @@ object BlurRenderer {
             val crop = Bitmap.createBitmap(source, clampedLeft, clampedTop, cw, ch)
             val factor1 = (5f + intensity * 12f).roundToInt().coerceIn(5, 18)
             val factor2 = (factor1 * 1.45f).roundToInt().coerceIn(7, 26)
+            val targetW = max(2, cw / factor2)
+            val targetH = max(2, ch / factor2)
 
-            val pass1 = Bitmap.createScaledBitmap(crop, max(2, cw / factor1), max(2, ch / factor1), true)
-            val mid = Bitmap.createScaledBitmap(pass1, max(4, cw / 2), max(4, ch / 2), true)
-            val pass2 = Bitmap.createScaledBitmap(mid, max(2, cw / factor2), max(2, ch / factor2), true)
-            val blurred = Bitmap.createScaledBitmap(pass2, cw, ch, true)
+            // Progressive 2x pyramid downsampling averages every pixel cleanly (eliminates aliasing shimmer on video).
+            var current = crop
+            var curW = cw
+            var curH = ch
+            while (curW > targetW * 2 || curH > targetH * 2) {
+                val nextW = max(targetW, (curW / 2).coerceAtLeast(2))
+                val nextH = max(targetH, (curH / 2).coerceAtLeast(2))
+                if (nextW == curW && nextH == curH) break
+                val next = Bitmap.createScaledBitmap(current, nextW, nextH, true)
+                if (current !== crop && current !== next && !current.isRecycled) current.recycle()
+                current = next
+                curW = nextW
+                curH = nextH
+            }
+            val small = Bitmap.createScaledBitmap(current, targetW, targetH, true)
+            if (current !== crop && current !== small && !current.isRecycled) current.recycle()
+            val pass1 = Bitmap.createScaledBitmap(small, max(2, cw / factor1), max(2, ch / factor1), true)
+            val blurred = Bitmap.createScaledBitmap(pass1, cw, ch, true)
 
-            if (crop !== source && !crop.isRecycled) crop.recycle()
-            if (pass1 !== mid && !pass1.isRecycled) pass1.recycle()
-            if (mid !== pass2 && !mid.isRecycled) mid.recycle()
-            if (pass2 !== blurred && !pass2.isRecycled) pass2.recycle()
+            if (crop !== source && crop !== small && crop !== blurred && !crop.isRecycled) crop.recycle()
+            if (small !== pass1 && small !== blurred && !small.isRecycled) small.recycle()
+            if (pass1 !== blurred && !pass1.isRecycled) pass1.recycle()
             blurred
         }.getOrNull()
     }
@@ -166,7 +182,8 @@ object BlurRenderer {
         intensity: Float,
         grayscale: Boolean,
         renderMode: BlurRenderMode,
-        isMergedGroup: Boolean
+        isMergedGroup: Boolean,
+        rollAngleDeg: Float = 0f
     ) {
         val padFactor = when {
             renderMode == BlurRenderMode.SHIELD_BOX && isMergedGroup -> 0.16f
@@ -237,22 +254,31 @@ object BlurRenderer {
             maskPaint.maskFilter = BlurMaskFilter(featherRadius, BlurMaskFilter.Blur.NORMAL)
         }
 
+        val applyTilt = !isMergedGroup && kotlin.math.abs(rollAngleDeg) >= 1.5f
+        val centerPxX = rect.centerX() - left
+        val centerPxY = rect.centerY() - top
+
         when (renderMode) {
             BlurRenderMode.SHIELD_BOX -> {
                 // Soft-edged rounded rectangular/square Shield Box covering the entire target/group region.
                 val inset = featherRadius * 0.65f
                 val boxRect = RectF(inset, inset, safeW - inset, safeH - inset)
                 val corner = (min(boxRect.width(), boxRect.height()) * 0.14f).coerceIn(6f, 36f)
-                ac.drawRoundRect(boxRect, corner, corner, maskPaint)
+                if (applyTilt) {
+                    ac.save()
+                    ac.rotate(rollAngleDeg.coerceIn(-45f, 45f), centerPxX, centerPxY)
+                    ac.drawRoundRect(boxRect, corner, corner, maskPaint)
+                    ac.restore()
+                } else {
+                    ac.drawRoundRect(boxRect, corner, corner, maskPaint)
+                }
             }
             BlurRenderMode.MEDIATOR_CONTOUR -> {
                 if (contourPx.size >= 3 && !isMergedGroup) {
-                    // Precise facial/head contour mask translated into patch coordinates and gently expanded.
+                    // Precise facial/head contour mask translated into patch coordinates (already carries head tilt).
                     val localPoints = contourPx.map { PointF(it.x - left, it.y - top) }
-                    val cx = rect.centerX() - left
-                    val cy = rect.centerY() - top
                     val path = Path()
-                    buildSmoothClosedContourPath(localPoints, cx, cy, 1.16f, 1.18f, path)
+                    buildSmoothClosedContourPath(localPoints, centerPxX, centerPxY, 1.16f, 1.18f, path)
                     ac.drawPath(path, maskPaint)
                 } else {
                     // Smooth head/group oval fallback with soft feathered radial blend.
@@ -261,6 +287,12 @@ object BlurRenderer {
                         val ovalRect = RectF(inset, inset, safeW - inset, safeH - inset)
                         val corner = min(ovalRect.width(), ovalRect.height()) * 0.36f
                         ac.drawRoundRect(ovalRect, corner, corner, maskPaint)
+                    } else if (applyTilt) {
+                        val ovalRect = RectF(inset, inset, safeW - inset, safeH - inset)
+                        ac.save()
+                        ac.rotate(rollAngleDeg.coerceIn(-45f, 45f), centerPxX, centerPxY)
+                        ac.drawOval(ovalRect, maskPaint)
+                        ac.restore()
                     } else {
                         val radius = max(safeW, safeH) * 0.52f
                         val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -181,7 +181,11 @@ class FocusedGenderBlurEngine(
         val lastBodyBounds: RectF,
         val velocityX: Float,
         val velocityY: Float,
-        val isStaticFrozen: Boolean
+        val isStaticFrozen: Boolean,
+        val velocityW: Float = 0f,
+        val velocityH: Float = 0f,
+        val rollAngleDeg: Float = 0f,
+        val yawAngleDeg: Float = 0f
     )
 
     private val trackStates = ConcurrentHashMap<Int, FocusedTrackState>()
@@ -373,7 +377,9 @@ class FocusedGenderBlurEngine(
                 incomingFaceNorm = rawFullFaceNorm,
                 incomingBodyNorm = bodyNormBounds,
                 isStaticFrame = isStaticFrame,
-                nowMs = nowMs
+                nowMs = nowMs,
+                incomingRollDeg = rollDeg,
+                incomingYawDeg = yawDeg
             )
 
             val classified = updateTrackGender(
@@ -381,7 +387,7 @@ class FocusedGenderBlurEngine(
                 rawFemaleProb = rawFemaleProb,
                 beardMustacheScore = verifiedBeardScore,
                 faceNormWidth = motion.faceBounds.width(),
-                yawDeg = yawDeg,
+                yawDeg = motion.yawDeg,
                 lightingSkewed = false,
                 nowMs = nowMs,
                 isRevealingOverride = overrideActive,
@@ -391,7 +397,10 @@ class FocusedGenderBlurEngine(
                 velocityY = motion.vy,
                 isStaticFrozen = motion.isStaticFrozen,
                 requestedMode = toBlurMode(blurTarget),
-                alreadyEnsembleAdjusted = true
+                alreadyEnsembleAdjusted = true,
+                velocityW = motion.vw,
+                velocityH = motion.vh,
+                rollAngleDeg = motion.rollDeg
             )
 
             val femaleAudit = appearanceReport.femaleAudit ?: FemaleAppearanceAuditor.audit(
@@ -468,8 +477,8 @@ class FocusedGenderBlurEngine(
                     emaFemaleProbability = classified.emaFemaleProbability,
                     rawFemaleProbability = rawFemaleProb,
                     beardMustacheScore = beardScore,
-                    headEulerAngleZ = rollDeg,
-                    headEulerAngleY = yawDeg,
+                    headEulerAngleZ = motion.rollDeg,
+                    headEulerAngleY = motion.yawDeg,
                     fullFaceNormBounds = motion.faceBounds,
                     targetNormBounds = targetNormBounds,
                     targetNormContour = emittedContour,
@@ -555,7 +564,8 @@ class FocusedGenderBlurEngine(
                 incomingId = rawTid,
                 normBounds = fullNorm,
                 claimedIds = claimedIds,
-                nowMs = nowMs
+                nowMs = nowMs,
+                expectedGender = region.gender.takeIf { it != DetectedGender.UNKNOWN }
             )
             claimedIds.add(tid)
 
@@ -571,15 +581,16 @@ class FocusedGenderBlurEngine(
             val overrideActive = region.isRevealingBodyOverride ||
                 (prevState?.isOverrideLingerieBody == true)
 
+            val rollDeg = resolveEyeRollAngleDeg(region.leftEyeCenter, region.rightEyeCenter, region.headEulerAngleZ)
             val motion = computeTrackedBounds(
                 prev = prevState,
                 incomingFaceNorm = fullNorm,
                 incomingBodyNorm = estimatedBodyNorm,
                 isStaticFrame = isStaticFrame,
-                nowMs = nowMs
+                nowMs = nowMs,
+                incomingRollDeg = rollDeg,
+                incomingYawDeg = region.headEulerAngleY
             )
-
-            val rollDeg = resolveEyeRollAngleDeg(region.leftEyeCenter, region.rightEyeCenter, region.headEulerAngleZ)
             val normContourForCues = if (region.faceContour.isNotEmpty() && !alreadyNormalized && sourceWidthPx > 0 && sourceHeightPx > 0) {
                 region.faceContour.map { pt ->
                     PointF((pt.x / sourceWidthPx.toFloat()).coerceIn(0f, 1f), (pt.y / sourceHeightPx.toFloat()).coerceIn(0f, 1f))
@@ -640,7 +651,7 @@ class FocusedGenderBlurEngine(
                 rawFemaleProb = adjustedProb,
                 beardMustacheScore = safeHair,
                 faceNormWidth = motion.faceBounds.width(),
-                yawDeg = region.headEulerAngleY,
+                yawDeg = motion.yawDeg,
                 lightingSkewed = false,
                 nowMs = nowMs,
                 isRevealingOverride = overrideActive,
@@ -650,7 +661,10 @@ class FocusedGenderBlurEngine(
                 velocityY = motion.vy,
                 isStaticFrozen = motion.isStaticFrozen,
                 requestedMode = defaultMode,
-                alreadyEnsembleAdjusted = true
+                alreadyEnsembleAdjusted = true,
+                velocityW = motion.vw,
+                velocityH = motion.vh,
+                rollAngleDeg = motion.rollDeg
             )
 
             val shouldEmit = IndependentGenderFilterResolver.shouldEmitForFilter(
@@ -717,8 +731,8 @@ class FocusedGenderBlurEngine(
                     emaFemaleProbability = classified.emaFemaleProbability,
                     rawFemaleProbability = safeRawFemale,
                     beardMustacheScore = safeHair,
-                    headEulerAngleZ = rollDeg,
-                    headEulerAngleY = region.headEulerAngleY,
+                    headEulerAngleZ = motion.rollDeg,
+                    headEulerAngleY = motion.yawDeg,
                     fullFaceNormBounds = motion.faceBounds,
                     targetNormBounds = targetNorm,
                     targetNormContour = emittedContour,
@@ -777,7 +791,10 @@ class FocusedGenderBlurEngine(
         isStaticFrozen: Boolean = false,
         requestedMode: BlurMode = BlurMode.FACE,
         childScore: Float = 0f,
-        alreadyEnsembleAdjusted: Boolean = false
+        alreadyEnsembleAdjusted: Boolean = false,
+        velocityW: Float = 0f,
+        velocityH: Float = 0f,
+        rollAngleDeg: Float = 0f
     ): FocusedClassificationResult {
         val clampedRaw = rawFemaleProb.coerceIn(0f, 1f)
         val clampedBeard = beardMustacheScore.coerceIn(0f, 1f)
@@ -821,7 +838,11 @@ class FocusedGenderBlurEngine(
                 lastBodyBounds = safeBodyBounds,
                 velocityX = velocityX,
                 velocityY = velocityY,
-                isStaticFrozen = isStaticFrozen
+                isStaticFrozen = isStaticFrozen,
+                velocityW = velocityW,
+                velocityH = velocityH,
+                rollAngleDeg = rollAngleDeg.coerceIn(-45f, 45f),
+                yawAngleDeg = yawDeg.coerceIn(-60f, 60f)
             )
             trackStates[trackingId] = nextState
             return FocusedClassificationResult(
@@ -881,7 +902,11 @@ class FocusedGenderBlurEngine(
             lastBodyBounds = safeBodyBounds,
             velocityX = velocityX,
             velocityY = velocityY,
-            isStaticFrozen = isStaticFrozen
+            isStaticFrozen = isStaticFrozen,
+            velocityW = velocityW,
+            velocityH = velocityH,
+            rollAngleDeg = rollAngleDeg.coerceIn(-45f, 45f),
+            yawAngleDeg = yawDeg.coerceIn(-60f, 60f)
         )
         trackStates[trackingId] = updated
         return FocusedClassificationResult(
@@ -985,41 +1010,102 @@ class FocusedGenderBlurEngine(
         val bodyBounds: RectF,
         val vx: Float,
         val vy: Float,
-        val isStaticFrozen: Boolean
+        val isStaticFrozen: Boolean,
+        val vw: Float = 0f,
+        val vh: Float = 0f,
+        val rollDeg: Float = 0f,
+        val yawDeg: Float = 0f
     )
 
     private fun resolvePersistentTrackId(
         incomingId: Int,
         normBounds: RectF,
         claimedIds: Set<Int>,
-        nowMs: Long
+        nowMs: Long,
+        expectedGender: DetectedGender? = null
     ): Int {
         val direct = trackStates[incomingId]
         if (direct != null && (nowMs - direct.lastSeenMs) <= trackExpiryMs && incomingId !in claimedIds) {
-            return incomingId
+            val dtMs = (nowMs - direct.lastSeenMs).coerceAtLeast(0L)
+            val ref = direct.lastStableBounds
+            val directIou = if (ref.width() > 0f && ref.height() > 0f) computeIoU(ref, normBounds) else 1f
+            val directDist = if (ref.width() > 0f && ref.height() > 0f) {
+                hypot(
+                    (ref.centerX() - normBounds.centerX()).toDouble(),
+                    (ref.centerY() - normBounds.centerY()).toDouble()
+                ).toFloat()
+            } else {
+                0f
+            }
+            // Guard against ML Kit recycling a live TrackID onto a far-away different face inside a short gap.
+            val looksRecycledTeleport = dtMs < 150L && directIou < 0.01f && directDist > 0.45f
+            val genderConflict = expectedGender != null &&
+                expectedGender != DetectedGender.UNKNOWN &&
+                direct.confirmedGender != DetectedGender.UNKNOWN &&
+                direct.confirmedGender != expectedGender &&
+                !direct.isOverrideLingerieBody &&
+                directIou < 0.15f
+            if (!looksRecycledTeleport && !genderConflict) {
+                return incomingId
+            }
         }
-        // Spatial re-association preserves TrackID & 60-minute lock across occlusion/re-detection.
-        var bestId = incomingId
+        // Velocity-predicted spatial + appearance re-association preserves TrackID across occlusion
+        // while refusing to steal an unrelated person's identity when faces cross paths.
+        var bestId = if (incomingId !in claimedIds && trackStates[incomingId] == null) {
+            incomingId
+        } else {
+            // Allocate a fresh unique ID when a recycled ID collided with another face.
+            generateFreshTrackId(incomingId, claimedIds)
+        }
         var bestScore = 0f
         for ((tid, state) in trackStates.entries) {
             if (tid in claimedIds) continue
-            if ((nowMs - state.lastSeenMs) > trackExpiryMs) continue
-            val ref = state.lastStableBounds
-            if (ref.width() <= 0f || ref.height() <= 0f) continue
-            val iou = computeIoU(ref, normBounds)
-            val dist = hypot(
-                (ref.centerX() - normBounds.centerX()).toDouble(),
-                (ref.centerY() - normBounds.centerY()).toDouble()
-            ).toFloat()
+            val elapsedMs = (nowMs - state.lastSeenMs).coerceAtLeast(0L)
+            if (elapsedMs > trackExpiryMs) continue
+            if (expectedGender != null &&
+                expectedGender != DetectedGender.UNKNOWN &&
+                state.confirmedGender != DetectedGender.UNKNOWN &&
+                state.confirmedGender != expectedGender &&
+                !state.isOverrideLingerieBody
+            ) {
+                continue
+            }
+            val rawRef = state.lastStableBounds
+            if (rawRef.width() <= 0f || rawRef.height() <= 0f) continue
+            val predRef = if (!state.isStaticFrozen && (abs(state.velocityX) >= 1e-4f || abs(state.velocityY) >= 1e-4f)) {
+                val dtSec = (elapsedMs.coerceAtMost(MAX_TEMP_MISS_PREDICT_MS)) / 1000f
+                val dx = (state.velocityX * dtSec).coerceIn(-MAX_TEMP_MISS_SHIFT_NORM, MAX_TEMP_MISS_SHIFT_NORM)
+                val dy = (state.velocityY * dtSec).coerceIn(-MAX_TEMP_MISS_SHIFT_NORM, MAX_TEMP_MISS_SHIFT_NORM)
+                RectF(
+                    (rawRef.left + dx).coerceIn(0f, 1f),
+                    (rawRef.top + dy).coerceIn(0f, 1f),
+                    (rawRef.right + dx).coerceIn(0f, 1f),
+                    (rawRef.bottom + dy).coerceIn(0f, 1f)
+                )
+            } else {
+                rawRef
+            }
+            val iou = max(computeIoU(rawRef, normBounds), computeIoU(predRef, normBounds))
+            val dist = min(
+                hypot(
+                    (rawRef.centerX() - normBounds.centerX()).toDouble(),
+                    (rawRef.centerY() - normBounds.centerY()).toDouble()
+                ).toFloat(),
+                hypot(
+                    (predRef.centerX() - normBounds.centerX()).toDouble(),
+                    (predRef.centerY() - normBounds.centerY()).toDouble()
+                ).toFloat()
+            )
             val scaleRatio = max(
-                normBounds.width() / ref.width().coerceAtLeast(1e-3f),
-                ref.width() / normBounds.width().coerceAtLeast(1e-3f)
+                normBounds.width() / rawRef.width().coerceAtLeast(1e-3f),
+                rawRef.width() / normBounds.width().coerceAtLeast(1e-3f)
             )
             val minIou = if (state.isOverrideLingerieBody) REASSOC_OVERRIDE_MIN_IOU else REASSOC_MIN_IOU
             val maxDist = if (state.isOverrideLingerieBody) REASSOC_OVERRIDE_MAX_CENTER_DIST else REASSOC_MAX_CENTER_DIST
-            val maxScale = if (state.isOverrideLingerieBody) 2.1f else 1.8f
-            if ((iou >= minIou || (dist <= maxDist && scaleRatio <= maxScale))) {
-                val score = iou * 2.0f + (1f - dist).coerceIn(0f, 1f) + if (state.isOverrideLingerieBody) 0.5f else 0f
+            val maxScale = if (state.isOverrideLingerieBody) 2.1f else 1.75f
+            if (iou >= minIou || (dist <= maxDist && scaleRatio <= maxScale)) {
+                val genderBonus = if (expectedGender != null && expectedGender == state.confirmedGender) 0.35f else 0f
+                val score = iou * 2.2f + (1f - dist).coerceIn(0f, 1f) + genderBonus + if (state.isOverrideLingerieBody) 0.5f else 0f
                 if (score > bestScore) {
                     bestScore = score
                     bestId = tid
@@ -1029,32 +1115,55 @@ class FocusedGenderBlurEngine(
         return bestId
     }
 
+    private fun generateFreshTrackId(seed: Int, claimedIds: Set<Int>): Int {
+        var candidate = FALLBACK_TRACK_ID_BASE + (seed.coerceAtLeast(0) % 50_000)
+        while (candidate in claimedIds || trackStates.containsKey(candidate)) {
+            candidate++
+        }
+        return candidate
+    }
+
     private fun computeTrackedBounds(
         prev: FocusedTrackState?,
         incomingFaceNorm: RectF,
         incomingBodyNorm: RectF,
         isStaticFrame: Boolean,
-        nowMs: Long
+        nowMs: Long,
+        incomingRollDeg: Float = 0f,
+        incomingYawDeg: Float = 0f
     ): TrackedMotionStep {
+        val safeRoll = if (incomingRollDeg.isFinite()) incomingRollDeg.coerceIn(-45f, 45f) else 0f
+        val safeYaw = if (incomingYawDeg.isFinite()) incomingYawDeg.coerceIn(-60f, 60f) else 0f
         if (prev == null || prev.lastStableBounds.width() <= 0f || prev.lastStableBounds.height() <= 0f) {
             return TrackedMotionStep(
                 faceBounds = RectF(incomingFaceNorm),
                 bodyBounds = RectF(incomingBodyNorm),
                 vx = 0f,
                 vy = 0f,
-                isStaticFrozen = isStaticFrame
+                isStaticFrozen = isStaticFrame,
+                vw = 0f,
+                vh = 0f,
+                rollDeg = safeRoll,
+                yawDeg = safeYaw
             )
         }
         val prevFace = prev.lastStableBounds
         val dx = incomingFaceNorm.centerX() - prevFace.centerX()
         val dy = incomingFaceNorm.centerY() - prevFace.centerY()
-        val dw = abs(incomingFaceNorm.width() - prevFace.width())
-        val dh = abs(incomingFaceNorm.height() - prevFace.height())
+        val dw = incomingFaceNorm.width() - prevFace.width()
+        val dh = incomingFaceNorm.height() - prevFace.height()
+        val dRoll = safeRoll - prev.rollAngleDeg
+
+        // Scale-adaptive deadzone keeps distant small faces responsive and close-up faces jitter-free.
+        val refSize = max(incomingFaceNorm.width(), incomingFaceNorm.height()).coerceAtLeast(0.02f)
+        val effCenterDz = SingleLayerBlurCoordinator.effectiveCenterDeadzone(STATIC_CENTER_DEADZONE, refSize)
+        val effSizeDz = SingleLayerBlurCoordinator.effectiveSizeDeadzone(STATIC_SIZE_DEADZONE, refSize)
         val staticLockHit = isStaticFrame || (
-            abs(dx) < STATIC_CENTER_DEADZONE &&
-                abs(dy) < STATIC_CENTER_DEADZONE &&
-                dw < STATIC_SIZE_DEADZONE &&
-                dh < STATIC_SIZE_DEADZONE
+            abs(dx) < effCenterDz &&
+                abs(dy) < effCenterDz &&
+                abs(dw) < effSizeDz &&
+                abs(dh) < effSizeDz &&
+                abs(dRoll) < SingleLayerBlurCoordinator.DEFAULT_ROLL_DEADZONE_DEG
             )
 
         if (staticLockHit) {
@@ -1064,25 +1173,49 @@ class FocusedGenderBlurEngine(
                 bodyBounds = if (prev.lastBodyBounds.width() > 0f) RectF(prev.lastBodyBounds) else RectF(incomingBodyNorm),
                 vx = 0f,
                 vy = 0f,
-                isStaticFrozen = true
+                isStaticFrozen = true,
+                vw = 0f,
+                vh = 0f,
+                rollDeg = prev.rollAngleDeg,
+                yawDeg = prev.yawAngleDeg
             )
         }
 
         val dtSec = max(0.010f, ((nowMs - prev.lastSeenMs).coerceIn(SingleLayerBlurCoordinator.SYNC_INTERVAL_MS, 500L)) / 1000f)
         val rawVx = (dx / dtSec).coerceIn(-3.0f, 3.0f)
         val rawVy = (dy / dtSec).coerceIn(-3.0f, 3.0f)
+        val rawVw = (dw / dtSec).coerceIn(-2.0f, 2.0f)
+        val rawVh = (dh / dtSec).coerceIn(-2.0f, 2.0f)
+
         val reversedX = prev.velocityX * rawVx < 0f
         val reversedY = prev.velocityY * rawVy < 0f
-        val smoothVx = if (reversedX) rawVx else prev.velocityX * 0.45f + rawVx * 0.55f
-        val smoothVy = if (reversedY) rawVy else prev.velocityY * 0.45f + rawVy * 0.55f
-        // Fast responsive attachment so blur sticks to the moving person frame-by-frame and snaps on fast reversals.
-        val followAlpha = if (reversedX || reversedY) 1.0f else 0.90f
-        val blendedFace = RectF(
-            (prevFace.left + (incomingFaceNorm.left - prevFace.left) * followAlpha).coerceIn(0f, 1f),
-            (prevFace.top + (incomingFaceNorm.top - prevFace.top) * followAlpha).coerceIn(0f, 1f),
-            (prevFace.right + (incomingFaceNorm.right - prevFace.right) * followAlpha).coerceIn(0f, 1f),
-            (prevFace.bottom + (incomingFaceNorm.bottom - prevFace.bottom) * followAlpha).coerceIn(0f, 1f)
+        val reversedW = prev.velocityW * rawVw < 0f
+        val reversedH = prev.velocityH * rawVh < 0f
+
+        val smoothVx = if (reversedX) rawVx else prev.velocityX * 0.40f + rawVx * 0.60f
+        val smoothVy = if (reversedY) rawVy else prev.velocityY * 0.40f + rawVy * 0.60f
+        val smoothVw = if (reversedW) rawVw else prev.velocityW * 0.40f + rawVw * 0.60f
+        val smoothVh = if (reversedH) rawVh else prev.velocityH * 0.40f + rawVh * 0.60f
+
+        val speedNorm = hypot(rawVx.toDouble(), rawVy.toDouble()).toFloat() +
+            0.5f * hypot(rawVw.toDouble(), rawVh.toDouble()).toFloat()
+        val followAlpha = SingleLayerBlurCoordinator.resolveAdaptiveSmoothingAlpha(
+            baseAlpha = 0.90f,
+            speedNormPerSec = speedNorm,
+            isReversal = reversedX || reversedY || reversedW || reversedH
         )
+
+        // Smooth in center-size space so approaching/receding zoom stays anchored on the face center.
+        val newCx = prevFace.centerX() + dx * followAlpha
+        val newCy = prevFace.centerY() + dy * followAlpha
+        val newW = (prevFace.width() + dw * followAlpha).coerceIn(0.004f, 1f)
+        val newH = (prevFace.height() + dh * followAlpha).coerceIn(0.004f, 1f)
+        val fl = (newCx - newW * 0.5f).coerceIn(0f, 1f)
+        val ft = (newCy - newH * 0.5f).coerceIn(0f, 1f)
+        val fr = (newCx + newW * 0.5f).coerceIn(fl, 1f)
+        val fb = (newCy + newH * 0.5f).coerceIn(ft, 1f)
+        val blendedFace = RectF(fl, ft, fr, fb)
+
         val prevBody = prev.lastBodyBounds
         val blendedBody = if (prevBody.width() > 0f && prevBody.height() > 0f) {
             RectF(
@@ -1094,12 +1227,21 @@ class FocusedGenderBlurEngine(
         } else {
             RectF(incomingBodyNorm)
         }
+
+        val rollAlpha = if (abs(dRoll) >= 8f) 0.92f else followAlpha
+        val smoothRoll = (prev.rollAngleDeg + dRoll * rollAlpha).coerceIn(-45f, 45f)
+        val smoothYaw = (prev.yawAngleDeg + (safeYaw - prev.yawAngleDeg) * rollAlpha).coerceIn(-60f, 60f)
+
         return TrackedMotionStep(
             faceBounds = blendedFace,
             bodyBounds = blendedBody,
             vx = smoothVx,
             vy = smoothVy,
-            isStaticFrozen = false
+            isStaticFrozen = false,
+            vw = smoothVw,
+            vh = smoothVh,
+            rollDeg = smoothRoll,
+            yawDeg = smoothYaw
         )
     }
 

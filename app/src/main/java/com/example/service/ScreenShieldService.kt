@@ -14,7 +14,9 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.PointF
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
@@ -355,7 +357,10 @@ class ScreenShieldService : Service() {
                 detectedBounds = mask.targetNormBounds,
                 nowMs = nowMs,
                 isStaticFrame = mask.isStaticFrozen,
-                isOverrideLingerieBody = mask.isOverrideLingerieBody
+                isOverrideLingerieBody = mask.isOverrideLingerieBody,
+                rollAngleDeg = mask.headEulerAngleZ,
+                yawAngleDeg = mask.headEulerAngleY,
+                contour = mask.targetNormContour
             )
             if (frame != null) activeFrames.add(frame)
         }
@@ -467,7 +472,13 @@ class ScreenShieldService : Service() {
                 }
                 AiFaceGuardAction.FREEZE_STATIC_MASK -> {
                     val existing = byId[key] ?: continue
-                    byId[key] = existing.copy(velocityX = 0f, velocityY = 0f, isStaticFrozen = true)
+                    byId[key] = existing.copy(
+                        velocityX = 0f,
+                        velocityY = 0f,
+                        velocityW = 0f,
+                        velocityH = 0f,
+                        isStaticFrozen = true
+                    )
                 }
                 AiFaceGuardAction.HOLD_ACTIVE_LAYER,
                 AiFaceGuardAction.TRIGGER_REACQUISITION -> Unit
@@ -620,6 +631,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
     private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val drawRect = RectF()
     private val srcRect = Rect()
+    private val contourPath = Path()
     private val choreographer: Choreographer? = runCatching { Choreographer.getInstance() }.getOrNull()
     private val syncIntervalMs: Long = run {
         val dm = context.getSystemService(DisplayManager::class.java)
@@ -730,18 +742,80 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
             val b = group.bounds
             val shiftX = if (group.isStaticFrozen) 0f else (group.velocityX * dtSec).coerceIn(-0.06f, 0.06f)
             val shiftY = if (group.isStaticFrozen) 0f else (group.velocityY * dtSec).coerceIn(-0.06f, 0.06f)
+            val deltaW = if (group.isStaticFrozen) 0f else (group.velocityW * dtSec).coerceIn(-0.08f, 0.08f)
+            val deltaH = if (group.isStaticFrozen) 0f else (group.velocityH * dtSec).coerceIn(-0.08f, 0.08f)
             val padX = b.width() * 0.14f
             val padY = b.height() * 0.14f
-            val l = ((b.left - padX + shiftX) * vw).coerceIn(0f, vw)
-            val t = ((b.top - padY + shiftY) * vh).coerceIn(0f, vh)
-            val r = ((b.right + padX + shiftX) * vw).coerceIn(l, vw)
-            val bt = ((b.bottom + padY + shiftY) * vh).coerceIn(t, vh)
+            val predCx = b.centerX() + shiftX
+            val predCy = b.centerY() + shiftY
+            val halfW = (b.width() + deltaW).coerceAtLeast(0.004f) * 0.5f + padX
+            val halfH = (b.height() + deltaH).coerceAtLeast(0.004f) * 0.5f + padY
+            val l = ((predCx - halfW) * vw).coerceIn(0f, vw)
+            val t = ((predCy - halfH) * vh).coerceIn(0f, vh)
+            val r = ((predCx + halfW) * vw).coerceIn(l, vw)
+            val bt = ((predCy + halfH) * vh).coerceIn(t, vh)
             drawRect.set(l, t, r, bt)
             if (drawRect.width() <= 2f || drawRect.height() <= 2f) continue
 
             val intensity = if (group.isOverrideLingerieBody) 1.0f else blurIntensity
             val corner = (minOf(drawRect.width(), drawRect.height()) * 0.14f).coerceIn(10f, 38f)
             val patch = activePatches[group.groupId]
+            val useContour = renderMode == BlurRenderMode.MEDIATOR_CONTOUR &&
+                !group.isMergedGroup &&
+                group.contour.size >= 3
+            val applyTilt = !group.isMergedGroup &&
+                !useContour &&
+                kotlin.math.abs(group.rollAngleDeg) >= 1.5f
+            val tiltDeg = group.rollAngleDeg.coerceIn(-45f, 45f)
+            val cxPx = drawRect.centerX()
+            val cyPx = drawRect.centerY()
+
+            if (useContour) {
+                val mappedPts = ArrayList<PointF>(group.contour.size)
+                val sx = (b.width() + deltaW).coerceAtLeast(0.004f) / b.width().coerceAtLeast(1e-4f)
+                val sy = (b.height() + deltaH).coerceAtLeast(0.004f) / b.height().coerceAtLeast(1e-4f)
+                val bcx = b.centerX()
+                val bcy = b.centerY()
+                for (pt in group.contour) {
+                    val nx = (predCx + (pt.x - bcx) * sx).coerceIn(0f, 1f)
+                    val ny = (predCy + (pt.y - bcy) * sy).coerceIn(0f, 1f)
+                    mappedPts.add(PointF(nx * vw, ny * vh))
+                }
+                BlurRenderer.buildSmoothClosedContourPath(mappedPts, cxPx, cyPx, 1.16f, 1.18f, contourPath)
+            }
+
+            fun drawMaskGeometry(targetPaint: Paint, insetPx: Float = 0f) {
+                if (useContour) {
+                    canvas.drawPath(contourPath, targetPaint)
+                } else {
+                    if (applyTilt) {
+                        canvas.save()
+                        canvas.rotate(tiltDeg, cxPx, cyPx)
+                    }
+                    if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
+                        canvas.drawOval(
+                            drawRect.left + insetPx,
+                            drawRect.top + insetPx,
+                            drawRect.right - insetPx,
+                            drawRect.bottom - insetPx,
+                            targetPaint
+                        )
+                    } else {
+                        canvas.drawRoundRect(
+                            drawRect.left + insetPx,
+                            drawRect.top + insetPx,
+                            drawRect.right - insetPx,
+                            drawRect.bottom - insetPx,
+                            corner,
+                            corner,
+                            targetPaint
+                        )
+                    }
+                    if (applyTilt) {
+                        canvas.restore()
+                    }
+                }
+            }
 
             if (blurStyle == BlurStyle.SOLID_BLACK || blurStyle == BlurStyle.SOLID_GRAY) {
                 fallbackPaint.color = if (blurStyle == BlurStyle.SOLID_BLACK) {
@@ -749,11 +823,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                 } else {
                     Color.argb((232 + intensity * 23).roundToInt().coerceIn(232, 255), 108, 114, 120)
                 }
-                if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
-                    canvas.drawOval(drawRect, fallbackPaint)
-                } else {
-                    canvas.drawRoundRect(drawRect, corner, corner, fallbackPaint)
-                }
+                drawMaskGeometry(fallbackPaint)
                 continue
             }
 
@@ -767,43 +837,17 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                     }
                 }
                 val inset = minOf(drawRect.width(), drawRect.height()) * 0.05f
-                if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
-                    canvas.drawOval(
-                        drawRect.left + inset,
-                        drawRect.top + inset,
-                        drawRect.right - inset,
-                        drawRect.bottom - inset,
-                        maskShapePaint
-                    )
-                } else {
-                    canvas.drawRoundRect(
-                        drawRect.left + inset,
-                        drawRect.top + inset,
-                        drawRect.right - inset,
-                        drawRect.bottom - inset,
-                        corner,
-                        corner,
-                        maskShapePaint
-                    )
-                }
+                drawMaskGeometry(maskShapePaint, inset)
                 bmpPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
                 srcRect.set(0, 0, patch.width, patch.height)
                 canvas.drawBitmap(patch, srcRect, drawRect, bmpPaint)
                 bmpPaint.xfermode = null
                 edgeTintPaint.color = Color.argb((22 + intensity * 30).roundToInt().coerceIn(22, 52), 235, 238, 242)
-                if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
-                    canvas.drawOval(drawRect, edgeTintPaint)
-                } else {
-                    canvas.drawRoundRect(drawRect, corner, corner, edgeTintPaint)
-                }
+                drawMaskGeometry(edgeTintPaint)
                 canvas.restoreToCount(saveLayerId)
             } else {
                 fallbackPaint.color = Color.argb((196 + intensity * 42).roundToInt().coerceIn(196, 238), 118, 122, 128)
-                if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
-                    canvas.drawOval(drawRect, fallbackPaint)
-                } else {
-                    canvas.drawRoundRect(drawRect, corner, corner, fallbackPaint)
-                }
+                drawMaskGeometry(fallbackPaint)
             }
         }
     }
