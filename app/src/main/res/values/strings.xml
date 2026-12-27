@@ -36,6 +36,15 @@
     <string name="shield_notif_stop">إيقاف الدرع</string>
     <string name="shield_notif_mode_shield">النمط: الدرع</string>
     <string name="shield_notif_mode_mediator">النمط: الوسيط</string>
+    <string name="smart_lock_badge">قفل ذكي</string>
+    <string name="audio_notif_channel_name">حارس الصوت المحلي</string>
+    <string name="audio_notif_channel_desc">إشعار مراقبة الصوت محلياً دون رفع أي تسجيلات</string>
+    <string name="audio_notif_title">حارس الصوت نشط (محلياً)</string>
+    <string name="audio_notif_text">معالجة صوتية داخل الجهاز فقط دون حفظ أو رفع</string>
+    <string name="audio_notif_paused">حارس الصوت متوقف مؤقتاً</string>
+    <string name="audio_notif_mute">كتم الوسائط</string>
+    <string name="audio_notif_unmute">إلغاء الكتم</string>
+    <string name="audio_notif_stop">إيقاف الحارس</string>
     <string name="pick_photo_btn">اختيار صورة</string>
     <string name="save_result_btn">حفظ في المعرض</string>
     <string name="share_result_btn">مشاركة</string>

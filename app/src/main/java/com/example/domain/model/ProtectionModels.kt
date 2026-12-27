@@ -50,6 +50,33 @@ enum class ScreenShieldStatus {
     ERROR
 }
 
+enum class AudioGuardStatus {
+    STOPPED,
+    LISTENING,
+    PAUSED,
+    ALERTING,
+    ERROR
+}
+
+enum class AudioSensitivity(val displayNameAr: String) {
+    LOW("منخفضة"),
+    MEDIUM("متوسطة"),
+    HIGH("عالية")
+}
+
+enum class AudioActionMode(val displayNameAr: String) {
+    ALERT_ONLY("تنبيه واهتزاز"),
+    MUTE_MEDIA("كتم تلقائي"),
+    MUTE_AND_PAUSE("كتم وإيقاف مؤقت")
+}
+
+data class AudioGuardAlert(
+    val timestampMs: Long,
+    val rmsDb: Float,
+    val reasonAr: String,
+    val actionTakenAr: String
+)
+
 data class DetectedFaceRegion(
     val trackingId: Int?,
     val bounds: RectF,
@@ -99,7 +126,13 @@ data class AppSettings(
     val photosProtected: Int = 0,
     val videosProtected: Int = 0,
     val elementsBlurred: Int = 0,
-    val shieldStatus: ScreenShieldStatus = ScreenShieldStatus.STOPPED
+    val shieldStatus: ScreenShieldStatus = ScreenShieldStatus.STOPPED,
+    val smartLockEnabled: Boolean = false,
+    val smartLockBlurOthers: Boolean = true,
+    val audioGuardEnabled: Boolean = false,
+    val audioSensitivity: AudioSensitivity = AudioSensitivity.MEDIUM,
+    val audioActionMode: AudioActionMode = AudioActionMode.ALERT_ONLY,
+    val audioVibrateOnAlert: Boolean = true
 )
 
 data class ClonedAppTemplate(

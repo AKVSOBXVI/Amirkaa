@@ -181,6 +181,8 @@ fun GhaddAlBasarApp(
                         onCreateCameraUri = viewModel::createCameraCaptureUri,
                         onNotifyMessage = viewModel::notifyStudioMessage,
                         onFilterChange = viewModel::setPersonFilter,
+                        onToggleSmartLockAt = viewModel::toggleStudioSmartLockAt,
+                        onClearSmartLock = viewModel::clearStudioSmartLock,
                         onSave = viewModel::saveBlurredToGallery,
                         onShare = viewModel::shareBlurredImage,
                         onOpenShield = { currentTab = AppTab.SHIELD },
@@ -190,6 +192,10 @@ fun GhaddAlBasarApp(
                     AppTab.SHIELD -> ProtectionShieldScreen(
                         settings = settings,
                         status = shieldStatus,
+                        onSmartLockEnabledChange = viewModel::setSmartLockEnabled,
+                        onSmartLockBlurOthersChange = viewModel::setSmartLockBlurOthers,
+                        onAudioSensitivityChange = viewModel::setAudioSensitivity,
+                        onAudioActionModeChange = viewModel::setAudioActionMode,
                         onOpenAppsTab = { currentTab = AppTab.APPS }
                     )
                     AppTab.APPS -> ProtectedAppsScreen(
@@ -204,7 +210,12 @@ fun GhaddAlBasarApp(
                         onTargetChange = viewModel::setBlurTarget,
                         onStyleChange = viewModel::setBlurStyle,
                         onIntensityChange = viewModel::setBlurIntensity,
-                        onGrayscaleChange = viewModel::setGrayscale
+                        onGrayscaleChange = viewModel::setGrayscale,
+                        onSmartLockEnabledChange = viewModel::setSmartLockEnabled,
+                        onSmartLockBlurOthersChange = viewModel::setSmartLockBlurOthers,
+                        onAudioSensitivityChange = viewModel::setAudioSensitivity,
+                        onAudioActionModeChange = viewModel::setAudioActionMode,
+                        onAudioVibrateChange = viewModel::setAudioVibrate
                     )
                 }
             }

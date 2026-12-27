@@ -52,8 +52,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +79,8 @@ fun MediaStudioScreen(
     onCreateCameraUri: (Context) -> Uri? = { null },
     onNotifyMessage: (String) -> Unit = {},
     onFilterChange: (PersonFilter) -> Unit,
+    onToggleSmartLockAt: (Float, Float) -> Unit = { _, _ -> },
+    onClearSmartLock: () -> Unit = {},
     onSave: () -> Unit,
     onShare: (Context) -> Unit
 ) {
@@ -89,7 +93,7 @@ fun MediaStudioScreen(
     ) {
         GhaddScreenHeader(
             title = "معالج الوسائط",
-            subtitle = "التقاط وحفظ محلي • الصور والفيديو"
+            subtitle = "قناع عضوي ناعم • التقاط وحفظ محلي"
         )
         MediaStudioPanel(
             settings = settings,
@@ -99,6 +103,8 @@ fun MediaStudioScreen(
             onCreateCameraUri = onCreateCameraUri,
             onNotifyMessage = onNotifyMessage,
             onFilterChange = onFilterChange,
+            onToggleSmartLockAt = onToggleSmartLockAt,
+            onClearSmartLock = onClearSmartLock,
             onSave = onSave,
             onShare = onShare
         )
@@ -114,12 +120,15 @@ fun MediaStudioPanel(
     onCreateCameraUri: (Context) -> Uri?,
     onNotifyMessage: (String) -> Unit,
     onFilterChange: (PersonFilter) -> Unit,
+    onToggleSmartLockAt: (Float, Float) -> Unit = { _, _ -> },
+    onClearSmartLock: () -> Unit = {},
     onSave: () -> Unit,
     onShare: (Context) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var showingOriginal by remember { mutableStateOf(false) }
+    var previewBoxSize by remember { mutableStateOf(IntSize.Zero) }
     // 0 = الصور, 1 = الفيديو
     var mediaTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
@@ -221,14 +230,33 @@ fun MediaStudioPanel(
                     },
                     shape = RoundedCornerShape(22.dp)
                 )
-                .pointerInput(state.originalBitmap, state.blurredBitmap) {
+                .onSizeChanged { previewBoxSize = it }
+                .pointerInput(state.originalBitmap, state.blurredBitmap, state.detectedMasks, previewBoxSize) {
                     detectTapGestures(
-                        onPress = {
+                        onTap = { offset ->
+                            val bmp = state.originalBitmap ?: return@detectTapGestures
+                            val bw = previewBoxSize.width.toFloat()
+                            val bh = previewBoxSize.height.toFloat()
+                            if (bw <= 1f || bh <= 1f || bmp.width <= 0 || bmp.height <= 0) return@detectTapGestures
+                            val scale = minOf(bw / bmp.width.toFloat(), bh / bmp.height.toFloat())
+                            val drawW = bmp.width * scale
+                            val drawH = bmp.height * scale
+                            val left = (bw - drawW) * 0.5f
+                            val top = (bh - drawH) * 0.5f
+                            val nx = (offset.x - left) / drawW
+                            val ny = (offset.y - top) / drawH
+                            if (nx in 0f..1f && ny in 0f..1f) {
+                                onToggleSmartLockAt(nx, ny)
+                            }
+                        },
+                        onLongPress = {
                             if (state.originalBitmap != null) {
                                 showingOriginal = true
-                                tryAwaitRelease()
-                                showingOriginal = false
                             }
+                        },
+                        onPress = {
+                            tryAwaitRelease()
+                            showingOriginal = false
                         }
                     )
                 },
@@ -247,6 +275,24 @@ fun MediaStudioPanel(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (state.smartLockedTrackId != null) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(10.dp),
+                            shape = RoundedCornerShape(50.dp),
+                            color = MaterialTheme.colorScheme.background.copy(alpha = 0.86f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Text(
+                                text = "قفل ذكي نشط",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -256,7 +302,13 @@ fun MediaStudioPanel(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Text(
-                            text = if (showingOriginal) "الأصل" else "اضغط مطولاً للمقارنة",
+                            text = if (showingOriginal) {
+                                "الأصل"
+                            } else if (state.detectedMasks.isNotEmpty()) {
+                                "اضغط على وجه لـ «قفل ذكي» • مطولاً للمقارنة"
+                            } else {
+                                "اضغط مطولاً للمقارنة"
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -289,6 +341,24 @@ fun MediaStudioPanel(
                 if (state.isProcessing) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
+            }
+        }
+
+        if (state.smartLockedTrackId != null) {
+            OutlinedButton(
+                onClick = onClearSmartLock,
+                shape = RoundedCornerShape(50.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("studio_unlock_smart_lock_btn")
+            ) {
+                Text(
+                    text = "إلغاء القفل الذكي والعودة للقناع العضوي",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1
+                )
             }
         }
 

@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AppSettings
+import com.example.domain.model.AudioActionMode
+import com.example.domain.model.AudioSensitivity
 import com.example.domain.model.BlurStyle
 import com.example.domain.model.BlurTarget
 import com.example.domain.model.PersonFilter
@@ -40,7 +42,15 @@ class SettingsRepository(private val context: Context) {
             clonedAppIds = prefs[KEY_CLONED_APP_IDS] ?: emptySet(),
             photosProtected = prefs[KEY_PHOTOS_COUNT] ?: 0,
             videosProtected = prefs[KEY_VIDEOS_COUNT] ?: 0,
-            elementsBlurred = prefs[KEY_ELEMENTS_COUNT] ?: 0
+            elementsBlurred = prefs[KEY_ELEMENTS_COUNT] ?: 0,
+            smartLockEnabled = prefs[KEY_SMART_LOCK_ENABLED] ?: false,
+            smartLockBlurOthers = prefs[KEY_SMART_LOCK_BLUR_OTHERS] ?: true,
+            audioGuardEnabled = prefs[KEY_AUDIO_GUARD_ENABLED] ?: false,
+            audioSensitivity = prefs[KEY_AUDIO_SENSITIVITY]?.let { runCatching { AudioSensitivity.valueOf(it) }.getOrNull() }
+                ?: AudioSensitivity.MEDIUM,
+            audioActionMode = prefs[KEY_AUDIO_ACTION_MODE]?.let { runCatching { AudioActionMode.valueOf(it) }.getOrNull() }
+                ?: AudioActionMode.ALERT_ONLY,
+            audioVibrateOnAlert = prefs[KEY_AUDIO_VIBRATE] ?: true
         )
     }
 
@@ -114,6 +124,30 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateSmartLockEnabled(enabled: Boolean) {
+        context.ghaddSettingsDataStore.edit { it[KEY_SMART_LOCK_ENABLED] = enabled }
+    }
+
+    suspend fun updateSmartLockBlurOthers(enabled: Boolean) {
+        context.ghaddSettingsDataStore.edit { it[KEY_SMART_LOCK_BLUR_OTHERS] = enabled }
+    }
+
+    suspend fun updateAudioGuardEnabled(enabled: Boolean) {
+        context.ghaddSettingsDataStore.edit { it[KEY_AUDIO_GUARD_ENABLED] = enabled }
+    }
+
+    suspend fun updateAudioSensitivity(sensitivity: AudioSensitivity) {
+        context.ghaddSettingsDataStore.edit { it[KEY_AUDIO_SENSITIVITY] = sensitivity.name }
+    }
+
+    suspend fun updateAudioActionMode(mode: AudioActionMode) {
+        context.ghaddSettingsDataStore.edit { it[KEY_AUDIO_ACTION_MODE] = mode.name }
+    }
+
+    suspend fun updateAudioVibrate(enabled: Boolean) {
+        context.ghaddSettingsDataStore.edit { it[KEY_AUDIO_VIBRATE] = enabled }
+    }
+
     companion object {
         private val KEY_PERSON_FILTER = stringPreferencesKey("person_filter")
         private val KEY_BLUR_TARGET = stringPreferencesKey("blur_target")
@@ -128,5 +162,11 @@ class SettingsRepository(private val context: Context) {
         private val KEY_PHOTOS_COUNT = intPreferencesKey("photos_protected")
         private val KEY_VIDEOS_COUNT = intPreferencesKey("videos_protected")
         private val KEY_ELEMENTS_COUNT = intPreferencesKey("elements_blurred")
+        private val KEY_SMART_LOCK_ENABLED = booleanPreferencesKey("smart_lock_enabled")
+        private val KEY_SMART_LOCK_BLUR_OTHERS = booleanPreferencesKey("smart_lock_blur_others")
+        private val KEY_AUDIO_GUARD_ENABLED = booleanPreferencesKey("audio_guard_enabled")
+        private val KEY_AUDIO_SENSITIVITY = stringPreferencesKey("audio_sensitivity")
+        private val KEY_AUDIO_ACTION_MODE = stringPreferencesKey("audio_action_mode")
+        private val KEY_AUDIO_VIBRATE = booleanPreferencesKey("audio_vibrate_on_alert")
     }
 }

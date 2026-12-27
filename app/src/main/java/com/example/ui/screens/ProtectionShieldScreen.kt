@@ -42,6 +42,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,12 +63,16 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
+import com.aistudio.ghaddalbasar.khfpzm.ai.SmartLockState
 import com.example.R
 import com.example.ads.UnityAdsManager
 import com.example.domain.model.AppSettings
+import com.example.domain.model.AudioActionMode
+import com.example.domain.model.AudioSensitivity
 import com.example.domain.model.ScreenShieldStatus
 import com.example.service.ScreenShieldService
 import com.example.ui.components.ActiveShieldStatusIndicator
+import com.example.ui.components.AudioGuardCard
 import com.example.ui.components.GhaddSegmentedTabs
 import com.example.ui.components.GhaddScreenHeader
 import com.example.ui.components.ltrToken
@@ -76,12 +82,18 @@ import com.example.ui.theme.ActiveShieldRed
 fun ProtectionShieldScreen(
     settings: AppSettings,
     status: ScreenShieldStatus,
+    onSmartLockEnabledChange: (Boolean) -> Unit = {},
+    onSmartLockBlurOthersChange: (Boolean) -> Unit = {},
+    onAudioSensitivityChange: (AudioSensitivity) -> Unit = {},
+    onAudioActionModeChange: (AudioActionMode) -> Unit = {},
     onOpenAppsTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context.findActivity()
     val isRunning = status == ScreenShieldStatus.RUNNING
     val renderMode by ScreenShieldService.renderModeFlow.collectAsStateWithLifecycle()
+    val lockedTrackId by ScreenShieldService.lockedTrackIdFlow.collectAsStateWithLifecycle()
+    val smartLockState by ScreenShieldService.smartLockStateFlow.collectAsStateWithLifecycle()
 
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -266,13 +278,117 @@ fun ProtectionShieldScreen(
                 )
                 Text(
                     text = if (renderMode == BlurRenderMode.SHIELD_BOX) {
-                        "تمويه ضبابي مستطيل ناعم الحواف يغطي المنطقة المستهدفة أو المجموعة المتقاربة بالكامل فوق التطبيقات الأصلية."
+                        "مربع/مستطيل تمويه ضبابي ناعم بلون ضبابي طبيعي (غير مصمت) يغطي المنطقة المستهدفة أو المجموعة المتقاربة بالكامل فوق التطبيقات الأصلية."
                     } else {
-                        "تمويه ضبابي ناعم يتبع ملامح الوجه والرأس بدقة، مع دمجه تلقائياً عند تقارب شخصين أو أكثر."
+                        "قناع بيضاوي/عضوي ناعم الحواف يطابق محيط الوجه بدقة مع استثناء الشعر واللحية والبيئة المحيطة قدر الإمكان."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // Smart Lock Face Blur card
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "القفل الذكي الثابت (قفل ذكي)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = when (smartLockState) {
+                                SmartLockState.LOCKED -> "مثبت حالياً على الوجه #${lockedTrackId ?: "-"}"
+                                SmartLockState.HOLDING_OCCLUDED -> "احتفاظ مؤقت بالوجه أثناء الانقطاع القصير"
+                                SmartLockState.WAITING_TARGET -> "بانتظار رصد وجه لتثبيت القفل"
+                                SmartLockState.UNLOCKED -> "يثبّت مربع تمويه ضبابي طبيعي بشارة «قفل ذكي» وزوايا تتبع"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.smartLockEnabled,
+                        onCheckedChange = { enabled ->
+                            onSmartLockEnabledChange(enabled)
+                            if (status != ScreenShieldStatus.STOPPED && status != ScreenShieldStatus.ERROR) {
+                                context.startService(
+                                    Intent(context, ScreenShieldService::class.java).setAction(
+                                        if (enabled) ScreenShieldService.ACTION_TOGGLE_SMART_LOCK
+                                        else ScreenShieldService.ACTION_UNLOCK_SMART_LOCK
+                                    )
+                                )
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surface,
+                            uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier.testTag("shield_smart_lock_switch")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "تمويه بقية الأشخاص عند تفعيل القفل",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    Switch(
+                        checked = settings.smartLockBlurOthers,
+                        onCheckedChange = onSmartLockBlurOthersChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surface,
+                            uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier.testTag("shield_smart_lock_others_switch")
+                    )
+                }
+                if (smartLockState != SmartLockState.UNLOCKED && status != ScreenShieldStatus.STOPPED) {
+                    OutlinedButton(
+                        onClick = {
+                            onSmartLockEnabledChange(false)
+                            context.startService(
+                                Intent(context, ScreenShieldService::class.java).setAction(ScreenShieldService.ACTION_UNLOCK_SMART_LOCK)
+                            )
+                        },
+                        shape = RoundedCornerShape(50.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("shield_unlock_smart_lock_btn")
+                    ) {
+                        Text("إلغاء القفل الذكي يدوياً", color = MaterialTheme.colorScheme.onBackground)
+                    }
+                }
             }
         }
 
@@ -406,6 +522,13 @@ fun ProtectionShieldScreen(
                 }
             }
         }
+
+        // Optional local Audio Listener / Sound Guard
+        AudioGuardCard(
+            settings = settings,
+            onSensitivityChange = onAudioSensitivityChange,
+            onActionModeChange = onAudioActionModeChange
+        )
 
         // Explicit local capture & save support
         Surface(

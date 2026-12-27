@@ -35,7 +35,9 @@ data class GroupedBlurRegion(
     val rollAngleDeg: Float = 0f,
     val yawAngleDeg: Float = 0f,
     val velocityW: Float = 0f,
-    val velocityH: Float = 0f
+    val velocityH: Float = 0f,
+    val isSmartLocked: Boolean = false,
+    val excludeBeard: Boolean = false
 )
 
 /**
@@ -69,7 +71,8 @@ object MultiPersonMaskGrouper {
                     velocityX = m.velocityX,
                     velocityY = m.velocityY,
                     rollAngleDeg = m.headEulerAngleZ,
-                    yawAngleDeg = m.headEulerAngleY
+                    yawAngleDeg = m.headEulerAngleY,
+                    excludeBeard = m.beardMustacheScore > 0.12f
                 )
             )
         }
@@ -116,7 +119,8 @@ object MultiPersonMaskGrouper {
                 velocityX = if (allStatic) 0f else sumVx / members.size,
                 velocityY = if (allStatic) 0f else sumVy / members.size,
                 rollAngleDeg = if (single) members[0].headEulerAngleZ else sumRoll / members.size,
-                yawAngleDeg = if (single) members[0].headEulerAngleY else sumYaw / members.size
+                yawAngleDeg = if (single) members[0].headEulerAngleY else sumYaw / members.size,
+                excludeBeard = single && members[0].beardMustacheScore > 0.12f
             )
         }
     }

@@ -50,6 +50,8 @@ import com.example.R
 import com.example.domain.model.AppSettings
 import com.example.domain.model.PersonFilter
 import com.example.domain.model.ScreenShieldStatus
+import com.example.domain.model.AudioGuardStatus
+import com.example.service.AudioGuardService
 import com.example.service.ScreenShieldService
 import com.example.ui.StudioUiState
 import com.example.ui.components.ActiveShieldStatusIndicator
@@ -70,6 +72,8 @@ fun HomeScreen(
     onCreateCameraUri: (Context) -> Uri?,
     onNotifyMessage: (String) -> Unit,
     onFilterChange: (PersonFilter) -> Unit,
+    onToggleSmartLockAt: (Float, Float) -> Unit = { _, _ -> },
+    onClearSmartLock: () -> Unit = {},
     onSave: () -> Unit,
     onShare: (Context) -> Unit,
     onOpenShield: () -> Unit,
@@ -78,6 +82,7 @@ fun HomeScreen(
 ) {
     val shieldActive = shieldStatus == ScreenShieldStatus.RUNNING
     val renderMode by ScreenShieldService.renderModeFlow.collectAsStateWithLifecycle()
+    val audioStatus by AudioGuardService.statusFlow.collectAsStateWithLifecycle()
     val safeModeIndex = selectedModeIndex.coerceIn(0, 1)
 
     LazyColumn(
@@ -218,6 +223,8 @@ fun HomeScreen(
                     onCreateCameraUri = onCreateCameraUri,
                     onNotifyMessage = onNotifyMessage,
                     onFilterChange = onFilterChange,
+                    onToggleSmartLockAt = onToggleSmartLockAt,
+                    onClearSmartLock = onClearSmartLock,
                     onSave = onSave,
                     onShare = onShare
                 )
@@ -242,7 +249,13 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "النمط الحالي للدرع: ${if (renderMode == BlurRenderMode.SHIELD_BOX) "الدرع (مربع ضبابي)" else "الوسيط (ملامح الوجه)"} • يعمل عبر طبقة علوية حية فوق Instagram وTikTok وFacebook والتطبيقات المثبتة فعلياً على جهازك، مع إشعار مستمر للتحكم وتبديل النمط.",
+                            text = "النمط الحالي للدرع: ${if (renderMode == BlurRenderMode.SHIELD_BOX) "الدرع (مربع ضبابي طبيعي)" else "الوسيط (قناع بيضاوي/عضوي)"} • حارس الصوت: ${when (audioStatus) {
+                                AudioGuardStatus.LISTENING -> "يستمع محلياً"
+                                AudioGuardStatus.ALERTING -> "تنبيه نشط"
+                                AudioGuardStatus.PAUSED -> "متوقف مؤقتاً"
+                                AudioGuardStatus.ERROR -> "تعذر"
+                                AudioGuardStatus.STOPPED -> "متوقف"
+                            }}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

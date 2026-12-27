@@ -28,9 +28,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.AppSettings
+import com.example.domain.model.AudioActionMode
+import com.example.domain.model.AudioSensitivity
 import com.example.domain.model.BlurStyle
 import com.example.domain.model.BlurTarget
 import com.example.domain.model.PersonFilter
+import com.example.ui.components.AudioGuardCard
 import com.example.ui.components.ChipWrapRow
 import com.example.ui.components.EmeraldChoiceChip
 import com.example.ui.components.GhaddScreenHeader
@@ -44,7 +47,12 @@ fun SettingsScreen(
     onTargetChange: (BlurTarget) -> Unit,
     onStyleChange: (BlurStyle) -> Unit,
     onIntensityChange: (Float) -> Unit,
-    onGrayscaleChange: (Boolean) -> Unit
+    onGrayscaleChange: (Boolean) -> Unit,
+    onSmartLockEnabledChange: (Boolean) -> Unit = {},
+    onSmartLockBlurOthersChange: (Boolean) -> Unit = {},
+    onAudioSensitivityChange: (AudioSensitivity) -> Unit = {},
+    onAudioActionModeChange: (AudioActionMode) -> Unit = {},
+    onAudioVibrateChange: (Boolean) -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -133,6 +141,90 @@ fun SettingsScreen(
                         uncheckedBorderColor = MaterialTheme.colorScheme.outline
                     ),
                     modifier = Modifier.testTag("settings_grayscale_switch")
+                )
+            }
+        }
+
+        SettingCard(title = "القفل الذكي والتمويه المتعدد") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "تفعيل «قفل ذكي» تلقائياً على الوجه الرئيسي",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Switch(
+                    checked = settings.smartLockEnabled,
+                    onCheckedChange = onSmartLockEnabledChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        uncheckedTrackColor = MaterialTheme.colorScheme.surface,
+                        uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier.testTag("settings_smart_lock_switch")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "تمويه بقية الأشخاص أثناء القفل الذكي",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Switch(
+                    checked = settings.smartLockBlurOthers,
+                    onCheckedChange = onSmartLockBlurOthersChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        uncheckedTrackColor = MaterialTheme.colorScheme.surface,
+                        uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier.testTag("settings_smart_lock_others_switch")
+                )
+            }
+        }
+
+        AudioGuardCard(
+            settings = settings,
+            onSensitivityChange = onAudioSensitivityChange,
+            onActionModeChange = onAudioActionModeChange
+        )
+
+        SettingCard(title = "تنبيه الصوت والاهتزاز") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "اهتزاز فوري عند رصد صوت مرتفع مستمر",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Switch(
+                    checked = settings.audioVibrateOnAlert,
+                    onCheckedChange = onAudioVibrateChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        uncheckedTrackColor = MaterialTheme.colorScheme.surface,
+                        uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier.testTag("settings_audio_vibrate_switch")
                 )
             }
         }
