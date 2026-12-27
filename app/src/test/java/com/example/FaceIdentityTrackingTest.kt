@@ -10,6 +10,7 @@ import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
 import com.aistudio.ghaddalbasar.khfpzm.ai.FocusedGenderBlurEngine
 import com.aistudio.ghaddalbasar.khfpzm.ai.MultiPersonMaskGrouper
 import com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator
+import com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerFrame
 import com.example.ai.BlurRenderer
 import com.example.domain.model.BlurStyle
 import com.example.domain.model.DetectedFaceRegion
@@ -286,5 +287,115 @@ class FaceIdentityTrackingTest {
             "Mask must stay over woman (x~0.28), NEVER jump to man (x~0.77)",
             f2[0].targetNormBounds.centerX() < 0.40f
         )
+    }
+
+    @Test
+    fun `reference uniform brownish gray oval hides all facial features excludes hair and feathers softly`() {
+        val w = 300
+        val h = 360
+        val src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(src)
+
+        // Bright background.
+        val bgColor = Color.rgb(235, 240, 245)
+        c.drawColor(bgColor)
+
+        // Distinct dark scalp hair well above the forehead & background outside cheeks.
+        val hairColor = Color.rgb(25, 18, 16)
+        c.drawRect(80f, 20f, 220f, 82f, Paint().apply { color = hairColor })
+
+        // Face box (normalized 0.30..0.70 x, 0.30..0.70 y -> x: 90..210, y: 108..252).
+        val faceNorm = RectF(0.30f, 0.30f, 0.70f, 0.70f)
+        val facePx = RectF(faceNorm.left * w, faceNorm.top * h, faceNorm.right * w, faceNorm.bottom * h)
+        c.drawRect(facePx, Paint().apply { color = Color.rgb(222, 186, 162) })
+
+        // High-contrast facial features inside faceRect (eyes, nose shadow, red lips).
+        val leftEyeX = 126
+        val rightEyeX = 174
+        val eyeY = 158
+        val noseX = 150
+        val noseY = 188
+        val mouthX = 150
+        val mouthY = 216
+        val eyePaint = Paint().apply { color = Color.rgb(12, 12, 16) }
+        c.drawCircle(leftEyeX.toFloat(), eyeY.toFloat(), 11f, eyePaint)
+        c.drawCircle(rightEyeX.toFloat(), eyeY.toFloat(), 11f, eyePaint)
+        c.drawRect(145f, 168f, 155f, 200f, Paint().apply { color = Color.rgb(65, 42, 34) })
+        c.drawRect(132f, 210f, 168f, 224f, Paint().apply { color = Color.rgb(190, 48, 52) })
+
+        val frame = SingleLayerFrame(
+            trackId = "ref1",
+            unifiedBounds = faceNorm,
+            rollAngleDeg = 0f
+        )
+        val groups = MultiPersonMaskGrouper.groupSingleLayerFrames(listOf(frame))
+        val out = BlurRenderer.renderGroupedMasks(
+            source = src,
+            groups = groups,
+            style = BlurStyle.GAUSSIAN,
+            intensity = 0.90f,
+            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+        )
+
+        // 1. Inner core completely occludes all facial features with identical uniform brownish-gray color.
+        val pxLeftEye = out.getPixel(leftEyeX, eyeY)
+        val pxRightEye = out.getPixel(rightEyeX, eyeY)
+        val pxNose = out.getPixel(noseX, noseY)
+        val pxMouth = out.getPixel(mouthX, mouthY)
+        assertEquals("Left eye and nose must have zero variance", pxLeftEye, pxNose)
+        assertEquals("Right eye and nose must have zero variance", pxRightEye, pxNose)
+        assertEquals("Mouth and nose must have zero variance", pxMouth, pxNose)
+
+        val r = Color.red(pxNose)
+        val g = Color.green(pxNose)
+        val b = Color.blue(pxNose)
+        assertTrue("Expected warm brownish-gray tone (r>=g>=b), got rgb($r,$g,$b)", r >= g && g >= b)
+        assertTrue("Expected mid brownish-gray R in 105..140, got $r", r in 105..140)
+        assertTrue("Expected mid brownish-gray G in 95..130, got $g", g in 95..130)
+        assertTrue("Expected mid brownish-gray B in 88..122, got $b", b in 88..122)
+
+        // 2. Hair above forehead and background outside cheeks stay untouched.
+        assertEquals("Scalp hair must remain unmasked", hairColor, out.getPixel(150, 50))
+        assertEquals("Left background must remain unmasked", bgColor, out.getPixel(40, 180))
+        assertEquals("Right background must remain unmasked", bgColor, out.getPixel(260, 180))
+
+        // 3. Soft feathered perimeter band strictly blends between core color and original background.
+        val oval = BlurRenderer.computeForeheadToChinOvalRect(facePx, w.toFloat(), h.toFloat())
+        val featherX = (oval.centerX() + oval.width() * 0.5f * 0.91f).toInt()
+        val featherY = oval.centerY().toInt()
+        val featherPx = out.getPixel(featherX, featherY)
+        val origFeatherPx = src.getPixel(featherX, featherY)
+        assertNotEquals("Feather band must differ from flat core", pxNose, featherPx)
+        assertNotEquals("Feather band must differ from raw unmasked pixel", origFeatherPx, featherPx)
+        val featherRed = Color.red(featherPx)
+        assertTrue(
+            "Feather red ($featherRed) should lie smoothly between core ($r) and raw (${Color.red(origFeatherPx)})",
+            featherRed > minOf(r, Color.red(origFeatherPx)) && featherRed < maxOf(r, Color.red(origFeatherPx))
+        )
+
+        // 4. Head tilt rotates both oval shape and gradient symmetrically (zero double-rotation clipping).
+        val tiltedOut = BlurRenderer.renderGroupedMasks(
+            source = src,
+            groups = groups.map { it.copy(rollAngleDeg = 30f) },
+            style = BlurStyle.GAUSSIAN,
+            intensity = 0.90f,
+            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+        )
+        // Center remains identically occluded under head tilt.
+        assertEquals(pxNose, tiltedOut.getPixel(oval.centerX().toInt(), oval.centerY().toInt()))
+        // Tilted oval should cover symmetric points rotated ±30° equally.
+        val rad = Math.toRadians(30.0)
+        val dx = (oval.width() * 0.5f * 0.88f) * kotlin.math.cos(rad)
+        val dy = (oval.width() * 0.5f * 0.88f) * kotlin.math.sin(rad)
+        val symA = tiltedOut.getPixel((oval.centerX() + dx).toInt(), (oval.centerY() + dy).toInt())
+        val symB = tiltedOut.getPixel((oval.centerX() - dx).toInt(), (oval.centerY() - dy).toInt())
+        assertTrue(
+            "Rotated oval feather should remain symmetric (diff=${abs(Color.red(symA) - Color.red(symB))})",
+            abs(Color.red(symA) - Color.red(symB)) <= 12
+        )
+
+        src.recycle()
+        out.recycle()
+        tiltedOut.recycle()
     }
 }

@@ -401,42 +401,35 @@ class ScreenShieldService : Service() {
         val repairedFrames = applyGuardCommands(activeFrames, guardCommands)
         val groupedRegions = MultiPersonMaskGrouper.groupSingleLayerFrames(repairedFrames)
 
-        // Extract compact natural-color Gaussian-blurred patches from the captured frame off the UI thread.
-        val patchMap = HashMap<String, Bitmap>(groupedRegions.size)
-        if (!sourceBitmap.isRecycled && sourceBitmap.width > 2 && sourceBitmap.height > 2) {
-            val bw = sourceBitmap.width.toFloat()
-            val bh = sourceBitmap.height.toFloat()
-            for (group in groupedRegions) {
-                val b = group.bounds
-                val padX = b.width() * 0.14f
-                val padY = b.height() * 0.14f
-                val left = ((b.left - padX) * bw).roundToInt().coerceIn(0, sourceBitmap.width - 1)
-                val top = ((b.top - padY) * bh).roundToInt().coerceIn(0, sourceBitmap.height - 1)
-                val right = ((b.right + padX) * bw).roundToInt().coerceIn(left + 1, sourceBitmap.width)
-                val bottom = ((b.bottom + padY) * bh).roundToInt().coerceIn(top + 1, sourceBitmap.height)
-                val intensity = if (group.isOverrideLingerieBody) 1.0f else currentSettings.blurIntensity
-                val patch = BlurRenderer.createNaturalGaussianPatch(
-                    source = sourceBitmap,
-                    left = left,
-                    top = top,
-                    safeW = right - left,
-                    safeH = bottom - top,
-                    intensity = intensity
-                )
-                if (patch != null) {
-                    patchMap[group.groupId] = patch
-                }
-            }
+        // Compute uniform hazy brownish-gray occlusion color off the UI thread (zero per-frame patch allocations).
+        val colorMap = HashMap<String, Int>(groupedRegions.size)
+        val hasSource = !sourceBitmap.isRecycled && sourceBitmap.width > 2 && sourceBitmap.height > 2
+        val bw = sourceBitmap.width.toFloat()
+        val bh = sourceBitmap.height.toFloat()
+        for (group in groupedRegions) {
+            val b = group.bounds
+            val left = if (hasSource) (b.left * bw).roundToInt().coerceIn(0, sourceBitmap.width - 1) else 0
+            val top = if (hasSource) (b.top * bh).roundToInt().coerceIn(0, sourceBitmap.height - 1) else 0
+            val right = if (hasSource) (b.right * bw).roundToInt().coerceIn(left + 1, sourceBitmap.width) else 1
+            val bottom = if (hasSource) (b.bottom * bh).roundToInt().coerceIn(top + 1, sourceBitmap.height) else 1
+            colorMap[group.groupId] = BlurRenderer.computeUniformBrownGrayColor(
+                source = if (hasSource) sourceBitmap else null,
+                left = left,
+                top = top,
+                safeW = right - left,
+                safeH = bottom - top,
+                grayscale = currentSettings.grayscaleBlur
+            )
         }
 
         mainHandler.post {
             overlayView?.updateMasks(
                 groups = groupedRegions,
-                patches = patchMap,
+                maskColors = colorMap,
                 style = currentSettings.blurStyle,
                 intensity = currentSettings.blurIntensity,
                 renderMode = _renderModeFlow.value
-            ) ?: patchMap.values.forEach { if (!it.isRecycled) it.recycle() }
+            )
         }
     }
 
@@ -614,24 +607,22 @@ class ScreenShieldService : Service() {
  */
 private class SingleLayerBlurOverlayView(context: Context) : View(context) {
     private var groups: List<GroupedBlurRegion> = emptyList()
-    private var patches: Map<String, Bitmap> = emptyMap()
+    private var maskColors: Map<String, Int> = emptyMap()
     private var blurStyle: BlurStyle = BlurStyle.GAUSSIAN
     private var blurIntensity: Float = 0.85f
     private var renderMode: BlurRenderMode = BlurRenderMode.SHIELD_BOX
     private var lastUpdateUptimeMs: Long = 0L
     private var lastDrawUptimeMs: Long = 0L
     private var vsyncActive = false
-    private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val maskShapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+    private val ovalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
-    private var lastMaskFeatherPx = -1f
-    private val edgeTintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private var lastBoxFeatherPx = -1f
     private val drawRect = RectF()
-    private val srcRect = Rect()
-    private val contourPath = Path()
+    private val faceRectPx = RectF()
     private val choreographer: Choreographer? = runCatching { Choreographer.getInstance() }.getOrNull()
     private val syncIntervalMs: Long = run {
         val dm = context.getSystemService(DisplayManager::class.java)
@@ -641,9 +632,6 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
 
     init {
         setLayerType(LAYER_TYPE_HARDWARE, null)
-        runCatching {
-            fallbackPaint.maskFilter = BlurMaskFilter(18f, BlurMaskFilter.Blur.NORMAL)
-        }
     }
 
     private val vsyncCallback = Choreographer.FrameCallback {
@@ -673,16 +661,15 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
 
     fun updateMasks(
         groups: List<GroupedBlurRegion>,
-        patches: Map<String, Bitmap>,
+        maskColors: Map<String, Int>,
         style: BlurStyle,
         intensity: Float,
         renderMode: BlurRenderMode
     ) {
-        val oldPatches = this.patches
         this.groups = groups.filter {
             it.groupId.isNotBlank() && SingleLayerBlurCoordinator.isValidFiniteNonEmptyRect(it.bounds)
         }
-        this.patches = patches
+        this.maskColors = maskColors
         this.blurStyle = style
         this.blurIntensity = intensity.coerceIn(0.25f, 1.0f)
         this.renderMode = renderMode
@@ -693,24 +680,15 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         if (this.groups.isNotEmpty() && this.groups.any { !it.isStaticFrozen }) {
             scheduleFrame()
         }
-        for ((key, oldBmp) in oldPatches) {
-            if (patches[key] !== oldBmp && !oldBmp.isRecycled) {
-                oldBmp.recycle()
-            }
-        }
     }
 
     fun clearMasks() {
-        val oldPatches = patches
         groups = emptyList()
-        patches = emptyMap()
+        maskColors = emptyMap()
         lastUpdateUptimeMs = 0L
         lastDrawUptimeMs = 0L
         vsyncActive = false
         choreographer?.removeFrameCallback(vsyncCallback)
-        for (bmp in oldPatches.values) {
-            if (!bmp.isRecycled) bmp.recycle()
-        }
         invalidate()
     }
 
@@ -737,117 +715,73 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         if (vw <= 1f || vh <= 1f) return
 
         val dtSec = (elapsed.coerceAtMost(120L)) / 1000f
-        val activePatches = patches
+        val activeColors = maskColors
+        val defaultColor = BlurRenderer.computeUniformBrownGrayColor(null, 0, 0, 0, 0)
         for (group in snapshot) {
             val b = group.bounds
             val shiftX = if (group.isStaticFrozen) 0f else (group.velocityX * dtSec).coerceIn(-0.06f, 0.06f)
             val shiftY = if (group.isStaticFrozen) 0f else (group.velocityY * dtSec).coerceIn(-0.06f, 0.06f)
             val deltaW = if (group.isStaticFrozen) 0f else (group.velocityW * dtSec).coerceIn(-0.08f, 0.08f)
             val deltaH = if (group.isStaticFrozen) 0f else (group.velocityH * dtSec).coerceIn(-0.08f, 0.08f)
-            val padX = b.width() * 0.14f
-            val padY = b.height() * 0.14f
             val predCx = b.centerX() + shiftX
             val predCy = b.centerY() + shiftY
-            val halfW = (b.width() + deltaW).coerceAtLeast(0.004f) * 0.5f + padX
-            val halfH = (b.height() + deltaH).coerceAtLeast(0.004f) * 0.5f + padY
-            val l = ((predCx - halfW) * vw).coerceIn(0f, vw)
-            val t = ((predCy - halfH) * vh).coerceIn(0f, vh)
-            val r = ((predCx + halfW) * vw).coerceIn(l, vw)
-            val bt = ((predCy + halfH) * vh).coerceIn(t, vh)
-            drawRect.set(l, t, r, bt)
-            if (drawRect.width() <= 2f || drawRect.height() <= 2f) continue
+            val halfW = (b.width() + deltaW).coerceAtLeast(0.004f) * 0.5f
+            val halfH = (b.height() + deltaH).coerceAtLeast(0.004f) * 0.5f
+            val fl = ((predCx - halfW) * vw).coerceIn(0f, vw)
+            val ft = ((predCy - halfH) * vh).coerceIn(0f, vh)
+            val fr = ((predCx + halfW) * vw).coerceIn(fl, vw)
+            val fb = ((predCy + halfH) * vh).coerceIn(ft, vh)
+            faceRectPx.set(fl, ft, fr, fb)
+            if (faceRectPx.width() <= 2f || faceRectPx.height() <= 2f) continue
 
-            val intensity = if (group.isOverrideLingerieBody) 1.0f else blurIntensity
-            val corner = (minOf(drawRect.width(), drawRect.height()) * 0.14f).coerceIn(10f, 38f)
-            val patch = activePatches[group.groupId]
-            val useContour = renderMode == BlurRenderMode.MEDIATOR_CONTOUR &&
-                !group.isMergedGroup &&
-                group.contour.size >= 3
-            val applyTilt = !group.isMergedGroup &&
-                !useContour &&
-                kotlin.math.abs(group.rollAngleDeg) >= 1.5f
+            val rgbColor = when (blurStyle) {
+                BlurStyle.SOLID_BLACK -> Color.rgb(12, 12, 14)
+                BlurStyle.SOLID_GRAY -> Color.rgb(104, 112, 118)
+                else -> activeColors[group.groupId] ?: defaultColor
+            }
             val tiltDeg = group.rollAngleDeg.coerceIn(-45f, 45f)
-            val cxPx = drawRect.centerX()
-            val cyPx = drawRect.centerY()
+            val applyTilt = !group.isMergedGroup && kotlin.math.abs(tiltDeg) >= 1.5f
 
-            if (useContour) {
-                val mappedPts = ArrayList<PointF>(group.contour.size)
-                val sx = (b.width() + deltaW).coerceAtLeast(0.004f) / b.width().coerceAtLeast(1e-4f)
-                val sy = (b.height() + deltaH).coerceAtLeast(0.004f) / b.height().coerceAtLeast(1e-4f)
-                val bcx = b.centerX()
-                val bcy = b.centerY()
-                for (pt in group.contour) {
-                    val nx = (predCx + (pt.x - bcx) * sx).coerceIn(0f, 1f)
-                    val ny = (predCy + (pt.y - bcy) * sy).coerceIn(0f, 1f)
-                    mappedPts.add(PointF(nx * vw, ny * vh))
-                }
-                BlurRenderer.buildSmoothClosedContourPath(mappedPts, cxPx, cyPx, 1.16f, 1.18f, contourPath)
-            }
-
-            fun drawMaskGeometry(targetPaint: Paint, insetPx: Float = 0f) {
-                if (useContour) {
-                    canvas.drawPath(contourPath, targetPaint)
-                } else {
-                    if (applyTilt) {
-                        canvas.save()
-                        canvas.rotate(tiltDeg, cxPx, cyPx)
-                    }
-                    if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
-                        canvas.drawOval(
-                            drawRect.left + insetPx,
-                            drawRect.top + insetPx,
-                            drawRect.right - insetPx,
-                            drawRect.bottom - insetPx,
-                            targetPaint
-                        )
-                    } else {
-                        canvas.drawRoundRect(
-                            drawRect.left + insetPx,
-                            drawRect.top + insetPx,
-                            drawRect.right - insetPx,
-                            drawRect.bottom - insetPx,
-                            corner,
-                            corner,
-                            targetPaint
-                        )
-                    }
-                    if (applyTilt) {
-                        canvas.restore()
-                    }
-                }
-            }
-
-            if (blurStyle == BlurStyle.SOLID_BLACK || blurStyle == BlurStyle.SOLID_GRAY) {
-                fallbackPaint.color = if (blurStyle == BlurStyle.SOLID_BLACK) {
-                    Color.argb((232 + intensity * 23).roundToInt().coerceIn(232, 255), 14, 14, 16)
-                } else {
-                    Color.argb((232 + intensity * 23).roundToInt().coerceIn(232, 255), 108, 114, 120)
-                }
-                drawMaskGeometry(fallbackPaint)
-                continue
-            }
-
-            if (patch != null && !patch.isRecycled) {
-                val saveLayerId = canvas.saveLayer(drawRect, null)
-                val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.11f).coerceIn(6f, 28f)
-                if (kotlin.math.abs(featherPx - lastMaskFeatherPx) > 1.5f) {
-                    lastMaskFeatherPx = featherPx
-                    runCatching {
-                        maskShapePaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL)
-                    }
-                }
-                val inset = minOf(drawRect.width(), drawRect.height()) * 0.05f
-                drawMaskGeometry(maskShapePaint, inset)
-                bmpPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-                srcRect.set(0, 0, patch.width, patch.height)
-                canvas.drawBitmap(patch, srcRect, drawRect, bmpPaint)
-                bmpPaint.xfermode = null
-                edgeTintPaint.color = Color.argb((22 + intensity * 30).roundToInt().coerceIn(22, 52), 235, 238, 242)
-                drawMaskGeometry(edgeTintPaint)
-                canvas.restoreToCount(saveLayerId)
+            if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
+                // Full uniform hazy brownish-gray oval from forehead to chin, excluding hair & background.
+                val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh)
+                BlurRenderer.drawUniformHazyOval(canvas, oval, tiltDeg, rgbColor, ovalPaint)
             } else {
-                fallbackPaint.color = Color.argb((196 + intensity * 42).roundToInt().coerceIn(196, 238), 118, 122, 128)
-                drawMaskGeometry(fallbackPaint)
+                val padFactor = if (group.isMergedGroup) 0.14f else 0.12f
+                val padX = faceRectPx.width() * padFactor
+                val padY = faceRectPx.height() * padFactor
+                drawRect.set(
+                    (faceRectPx.left - padX).coerceIn(0f, vw),
+                    (faceRectPx.top - padY).coerceIn(0f, vh),
+                    (faceRectPx.right + padX).coerceIn(0f, vw),
+                    (faceRectPx.bottom + padY).coerceIn(0f, vh)
+                )
+                val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.10f).coerceIn(4f, 32f)
+                if (kotlin.math.abs(featherPx - lastBoxFeatherPx) > 1.5f) {
+                    lastBoxFeatherPx = featherPx
+                    runCatching {
+                        boxPaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL)
+                    }
+                }
+                boxPaint.color = Color.argb(255, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
+                val corner = (minOf(drawRect.width(), drawRect.height()) * 0.22f).coerceIn(8f, 44f)
+                val inset = featherPx * 0.85f
+                if (applyTilt) {
+                    canvas.save()
+                    canvas.rotate(tiltDeg, drawRect.centerX(), drawRect.centerY())
+                }
+                canvas.drawRoundRect(
+                    drawRect.left + inset,
+                    drawRect.top + inset,
+                    drawRect.right - inset,
+                    drawRect.bottom - inset,
+                    corner,
+                    corner,
+                    boxPaint
+                )
+                if (applyTilt) {
+                    canvas.restore()
+                }
             }
         }
     }
