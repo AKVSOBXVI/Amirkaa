@@ -26,8 +26,37 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
+      - name: Restore project debug signing key (if present)
+        run: |
+          if [ -s debug.keystore.base64 ]; then
+            mkdir -p "$HOME/.android"
+            base64 -d debug.keystore.base64 > "$HOME/.android/debug.keystore"
+            echo "Restored debug.keystore for consistent APK updates."
+          else
+            echo "debug.keystore.base64 not found; Gradle will generate a debug keystore."
+          fi
+
       - name: Build Debug APK with Gradle
-        run: chmod +x ./gradlew && ./gradlew assembleDebug --no-daemon --stacktrace
+        run: chmod +x ./gradlew && ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify installable APK output
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          APK_FILES=(app/build/outputs/apk/debug/*.apk)
+          if [ ${#APK_FILES[@]} -eq 0 ]; then
+            echo "ERROR: No APK file generated in app/build/outputs/apk/debug/"
+            exit 1
+          fi
+          ls -lh "${APK_FILES[@]}"
+          if [ -d "${ANDROID_HOME:-}/build-tools" ]; then
+            APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$APKSIGNER" ]; then
+              for apk in "${APK_FILES[@]}"; do
+                "$APKSIGNER" verify --print-certs "$apk"
+              done
+            fi
+          fi
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
