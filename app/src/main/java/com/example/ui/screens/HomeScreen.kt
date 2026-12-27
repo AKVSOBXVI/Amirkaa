@@ -1,9 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,15 +44,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
 import com.example.R
 import com.example.domain.model.AppSettings
 import com.example.domain.model.PersonFilter
 import com.example.domain.model.ScreenShieldStatus
+import com.example.service.ScreenShieldService
 import com.example.ui.StudioUiState
 import com.example.ui.components.ActiveShieldStatusIndicator
 import com.example.ui.components.GhaddSegmentedTabs
 import com.example.ui.components.LocalPrivacyBadge
-import com.example.ui.components.ProtectedBrowserPanel
 import com.example.ui.components.ltrToken
 import com.example.ui.theme.ActiveShieldRed
 
@@ -63,7 +64,6 @@ fun HomeScreen(
     shieldStatus: ScreenShieldStatus,
     studioState: StudioUiState,
     selectedModeIndex: Int,
-    browserUrl: String,
     onSelectMode: (Int) -> Unit,
     onPickPhotoUri: (Uri) -> Unit,
     onPickVideoUri: (Uri) -> Unit,
@@ -72,12 +72,13 @@ fun HomeScreen(
     onFilterChange: (PersonFilter) -> Unit,
     onSave: () -> Unit,
     onShare: (Context) -> Unit,
-    onCaptureBrowserFrame: (Bitmap) -> Unit,
     onOpenShield: () -> Unit,
     onOpenApps: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val shieldActive = shieldStatus == ScreenShieldStatus.RUNNING
+    val renderMode by ScreenShieldService.renderModeFlow.collectAsStateWithLifecycle()
+    val safeModeIndex = selectedModeIndex.coerceIn(0, 1)
 
     LazyColumn(
         modifier = Modifier
@@ -189,7 +190,7 @@ fun HomeScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "التقاط وحفظ محلي • إمكانية حفظ الصور والملفات المموهة",
+                        text = "التقاط وحفظ محلي • حماية بالخلفية فوق التطبيقات الأصلية",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -197,18 +198,18 @@ fun HomeScreen(
             }
         }
 
-        // Primary mode tabs requested: الوسائط / المتصفح / الوسيط
+        // Primary mode tabs: الوسائط / الوسيط (internal browser removed from primary flow)
         item {
             GhaddSegmentedTabs(
-                labels = listOf("الوسائط", "المتصفح", "الوسيط"),
-                selectedIndex = selectedModeIndex,
+                labels = listOf("الوسائط", "الوسيط"),
+                selectedIndex = safeModeIndex,
                 onSelect = onSelectMode,
                 testTagPrefix = "home_mode_tab"
             )
         }
 
-        when (selectedModeIndex) {
-            0 -> item {
+        if (safeModeIndex == 0) {
+            item {
                 MediaStudioPanel(
                     settings = settings,
                     state = studioState,
@@ -221,66 +222,66 @@ fun HomeScreen(
                     onShare = onShare
                 )
             }
-            1 -> item {
-                ProtectedBrowserPanel(
-                    initialUrl = browserUrl,
-                    shieldStatus = shieldStatus,
-                    onCaptureAndBlurFrame = onCaptureBrowserFrame,
-                    onInvalidUrl = onNotifyMessage
-                )
-            }
-            else -> {
-                item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
+        } else {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        Text(
+                            text = "الحماية بالخلفية فوق التطبيقات الأصلية",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "النمط الحالي للدرع: ${if (renderMode == BlurRenderMode.SHIELD_BOX) "الدرع (مربع ضبابي)" else "الوسيط (ملامح الوجه)"} • يعمل عبر طبقة علوية حية فوق Instagram وTikTok وFacebook والتطبيقات المثبتة فعلياً على جهازك، مع إشعار مستمر للتحكم وتبديل النمط.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onOpenApps,
+                            shape = RoundedCornerShape(50.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("home_open_apps_primary_btn")
                         ) {
-                            Text(
-                                text = "درع الشاشة ${ltrToken("(الوسيط)")}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            Text(
-                                text = "يشمل ميزة استنساخ التطبيقات (Facebook، Instagram، TikTok، WhatsApp) لفتح نسخ معزولة أو ربطها بمراقبة الدرع بالخلفية مع تمويه ذكي فائق السرعة.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(
-                                onClick = onOpenShield,
-                                shape = RoundedCornerShape(50.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("home_open_shield_btn")
-                            ) {
-                                Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("إدارة درع الوسيط واستنساخ التطبيقات", fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
+                            Icon(Icons.Outlined.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("اختيار تطبيق وتفعيل الدرع", fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
                 }
-                item {
-                    ActionCard(
-                        title = "استنساخ التطبيقات",
-                        subtitle = "إدارة ${settings.clonedAppIds.size} تطبيق محمي ومستنسخ",
-                        icon = Icons.Outlined.Apps,
-                        testTag = "home_open_apps_btn",
-                        onClick = onOpenApps
-                    )
-                }
+            }
+            item {
+                ActionCard(
+                    title = "إدارة درع الشاشة",
+                    subtitle = "تبديل النمط المباشر وإيقاف أو استئناف الحماية",
+                    icon = Icons.Outlined.Shield,
+                    testTag = "home_open_shield_btn",
+                    onClick = onOpenShield
+                )
+            }
+            item {
+                ActionCard(
+                    title = "التطبيقات المحمية",
+                    subtitle = "إدارة ${settings.protectedPackages.size} تطبيق مثبّت ومراقب بالخلفية",
+                    icon = Icons.Outlined.Apps,
+                    testTag = "home_open_apps_btn",
+                    onClick = onOpenApps
+                )
             }
         }
 

@@ -32,9 +32,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,16 +59,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
 import com.example.R
 import com.example.ads.UnityAdsManager
-import com.example.domain.model.AppClonerCatalog
 import com.example.domain.model.AppSettings
-import com.example.domain.model.ClonedAppTemplate
 import com.example.domain.model.ScreenShieldStatus
 import com.example.service.ScreenShieldService
 import com.example.ui.components.ActiveShieldStatusIndicator
-import com.example.ui.components.ChipWrapRow
-import com.example.ui.components.EmeraldChoiceChip
+import com.example.ui.components.GhaddSegmentedTabs
 import com.example.ui.components.GhaddScreenHeader
 import com.example.ui.components.ltrToken
 import com.example.ui.theme.ActiveShieldRed
@@ -76,13 +76,12 @@ import com.example.ui.theme.ActiveShieldRed
 fun ProtectionShieldScreen(
     settings: AppSettings,
     status: ScreenShieldStatus,
-    onToggleClonedApp: (ClonedAppTemplate) -> Unit = {},
-    onOpenIsolatedWebClone: (String) -> Unit = {},
     onOpenAppsTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context.findActivity()
     val isRunning = status == ScreenShieldStatus.RUNNING
+    val renderMode by ScreenShieldService.renderModeFlow.collectAsStateWithLifecycle()
 
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -121,6 +120,19 @@ fun ProtectionShieldScreen(
         }
     }
 
+    fun switchRenderMode(targetMode: BlurRenderMode) {
+        if (status == ScreenShieldStatus.STOPPED || status == ScreenShieldStatus.ERROR) {
+            ScreenShieldService.setRenderMode(targetMode)
+        } else {
+            context.startService(
+                Intent(context, ScreenShieldService::class.java).apply {
+                    action = ScreenShieldService.ACTION_SWITCH_RENDER_MODE
+                    putExtra(ScreenShieldService.EXTRA_RENDER_MODE, targetMode.name)
+                }
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -130,7 +142,7 @@ fun ProtectionShieldScreen(
     ) {
         GhaddScreenHeader(
             title = stringResource(R.string.shield_title),
-            subtitle = "درع الشاشة ${ltrToken("(الوسيط)")}",
+            subtitle = "حماية حية بالخلفية فوق التطبيقات",
             isActiveShield = isRunning
         )
 
@@ -212,6 +224,58 @@ fun ProtectionShieldScreen(
             }
         }
 
+        // Live Shield Box vs Mediator Facial Contour render mode toggle synced with persistent notification
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "شكل التمويه المباشر",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1
+                    )
+                }
+                GhaddSegmentedTabs(
+                    labels = listOf("الدرع (مربع ضبابي)", "الوسيط (ملامح الوجه)"),
+                    selectedIndex = if (renderMode == BlurRenderMode.SHIELD_BOX) 0 else 1,
+                    onSelect = { idx ->
+                        switchRenderMode(
+                            if (idx == 0) BlurRenderMode.SHIELD_BOX else BlurRenderMode.MEDIATOR_CONTOUR
+                        )
+                    },
+                    testTagPrefix = "shield_render_mode_tab"
+                )
+                Text(
+                    text = if (renderMode == BlurRenderMode.SHIELD_BOX) {
+                        "تمويه ضبابي مستطيل ناعم الحواف يغطي المنطقة المستهدفة أو المجموعة المتقاربة بالكامل فوق التطبيقات الأصلية."
+                    } else {
+                        "تمويه ضبابي ناعم يتبع ملامح الوجه والرأس بدقة، مع دمجه تلقائياً عند تقارب شخصين أو أكثر."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         if (status == ScreenShieldStatus.STOPPED || status == ScreenShieldStatus.ERROR) {
             Button(
                 onClick = ::launchShield,
@@ -289,7 +353,7 @@ fun ProtectionShieldScreen(
             }
         }
 
-        // App Cloner (استنساخ التطبيقات) inside Mediator / Screen Shield screen
+        // Native-app background launch hook card replacing WebView cloning
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -302,81 +366,48 @@ fun ProtectionShieldScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "استنساخ التطبيقات ${ltrToken("(App Cloner)")}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Apps,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "الحماية فوق التطبيقات الأصلية",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1
+                    )
                 }
                 Text(
-                    text = "اختر منصات التواصل أو الوسائط لإضافتها لمساحة الوسيط المعزولة ومراقبتها بالدرع في الخلفية بتمويه ذكي دقيق يميّز المرأة عن الرجل.",
+                    text = "لديك ${settings.protectedPackages.size} تطبيق في قائمة الحماية. افتح تبويب «التطبيقات» لاختيار أي تطبيق مثبّت فعلياً على جهازك (مثل Instagram أو TikTok أو Facebook) وتشغيله مباشرة تحت طبقة الدرع، مع إمكانية الإيقاف وتبديل النمط من الإشعار المستمر.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                ChipWrapRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
-                    AppClonerCatalog.presets.take(4).forEach { app ->
-                        val cloned = app.id in settings.clonedAppIds
-                        EmeraldChoiceChip(
-                            selected = cloned,
-                            label = app.nameAr,
-                            onClick = { onToggleClonedApp(app) },
-                            modifier = Modifier.testTag("shield_clone_chip_${app.id}")
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Button(
+                    onClick = onOpenAppsTab,
+                    shape = RoundedCornerShape(50.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("shield_open_apps_btn")
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenAppsTab,
-                        shape = RoundedCornerShape(50.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("shield_open_apps_btn")
-                    ) {
-                        Icon(Icons.Outlined.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("إدارة المستنسخة", color = MaterialTheme.colorScheme.onBackground, maxLines = 1)
-                    }
-                    val firstCloned = AppClonerCatalog.presets.firstOrNull { it.id in settings.clonedAppIds }
-                    if (firstCloned != null) {
-                        Button(
-                            onClick = { onOpenIsolatedWebClone(firstCloned.webUrl) },
-                            shape = RoundedCornerShape(50.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("shield_launch_first_clone_btn")
-                        ) {
-                            Text("فتح ${firstCloned.nameAr}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+                    Icon(Icons.Outlined.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("اختيار تطبيق محمي وتشغيله", fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
         }
 
-        // Explicit local capture & save support (replaced old no-save/no-capture text)
+        // Explicit local capture & save support
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -405,7 +436,7 @@ fun ProtectionShieldScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "التوافق مع التطبيقات المحمية يعتمد على إذن الظهور فوق التطبيقات وصلاحية الوصول للاستخدام ${ltrToken("(Usage Access)")}.",
+                    text = "ملاحظة: لا يسمح أندرويد باستنساخ تطبيقات الطرف الثالث كاملةً أو حقن الشيفرة بداخلها، لذا يعتمد الدرع على إذن الظهور فوق التطبيقات و${ltrToken("MediaProjection")} فقط.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

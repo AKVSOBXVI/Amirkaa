@@ -34,6 +34,8 @@
     <string name="shield_notif_pause">إيقاف مؤقت</string>
     <string name="shield_notif_resume">استئناف</string>
     <string name="shield_notif_stop">إيقاف الدرع</string>
+    <string name="shield_notif_mode_shield">النمط: الدرع</string>
+    <string name="shield_notif_mode_mediator">النمط: الوسيط</string>
     <string name="pick_photo_btn">اختيار صورة</string>
     <string name="save_result_btn">حفظ في المعرض</string>
     <string name="share_result_btn">مشاركة</string>

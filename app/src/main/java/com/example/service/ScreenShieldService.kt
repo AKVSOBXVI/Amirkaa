@@ -35,6 +35,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
 import com.aistudio.ghaddalbasar.khfpzm.ai.FocusedBlurMask
 import com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion
 import com.aistudio.ghaddalbasar.khfpzm.ai.MultiPersonMaskGrouper
@@ -129,6 +130,21 @@ class ScreenShieldService : Service() {
                 updateNotification()
                 return START_STICKY
             }
+            ACTION_SWITCH_RENDER_MODE -> {
+                val requestedModeName = intent.getStringExtra(EXTRA_RENDER_MODE)
+                val requestedMode = requestedModeName?.let { name ->
+                    runCatching { BlurRenderMode.valueOf(name) }.getOrNull()
+                }
+                val nextMode = requestedMode ?: if (_renderModeFlow.value == BlurRenderMode.SHIELD_BOX) {
+                    BlurRenderMode.MEDIATOR_CONTOUR
+                } else {
+                    BlurRenderMode.SHIELD_BOX
+                }
+                _renderModeFlow.value = nextMode
+                mainHandler.post { overlayView?.setRenderMode(nextMode) }
+                updateNotification()
+                return START_STICKY
+            }
             else -> {
                 startForegroundCompat()
                 val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
@@ -138,11 +154,24 @@ class ScreenShieldService : Service() {
                     @Suppress("DEPRECATION")
                     intent?.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
+                val launchPkg = intent?.getStringExtra(EXTRA_LAUNCH_PACKAGE)
                 if (resultCode == Activity.RESULT_OK && dataIntent != null) {
                     attachOverlayIfNeeded()
+                    overlayView?.setRenderMode(_renderModeFlow.value)
                     startProjection(resultCode, dataIntent)
                     isPaused = false
                     _statusFlow.value = ScreenShieldStatus.RUNNING
+                    updateNotification()
+                    if (!launchPkg.isNullOrBlank()) {
+                        mainHandler.postDelayed({
+                            runCatching {
+                                packageManager.getLaunchIntentForPackage(launchPkg)?.apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    startActivity(this)
+                                }
+                            }
+                        }, 250L)
+                    }
                 } else {
                     _statusFlow.value = ScreenShieldStatus.ERROR
                     stopShield()
@@ -400,7 +429,8 @@ class ScreenShieldService : Service() {
                 groups = groupedRegions,
                 patches = patchMap,
                 style = currentSettings.blurStyle,
-                intensity = currentSettings.blurIntensity
+                intensity = currentSettings.blurIntensity,
+                renderMode = _renderModeFlow.value
             ) ?: patchMap.values.forEach { if (!it.isRecycled) it.recycle() }
         }
     }
@@ -512,19 +542,28 @@ class ScreenShieldService : Service() {
             Intent(this, ScreenShieldService::class.java).setAction(ACTION_TOGGLE_PAUSE),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val modeIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, ScreenShieldService::class.java).setAction(ACTION_SWITCH_RENDER_MODE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val stopIntent = PendingIntent.getService(
             this,
             2,
             Intent(this, ScreenShieldService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val isShieldMode = _renderModeFlow.value == BlurRenderMode.SHIELD_BOX
+        val modeLabel = getString(if (isShieldMode) R.string.shield_notif_mode_shield else R.string.shield_notif_mode_mediator)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(getString(R.string.shield_notif_title))
-            .setContentText(getString(R.string.shield_notif_text))
+            .setContentText("${getString(R.string.shield_notif_text)} • $modeLabel")
             .setContentIntent(openAppIntent)
             .setOngoing(true)
             .addAction(0, getString(if (isPaused) R.string.shield_notif_resume else R.string.shield_notif_pause), pauseIntent)
+            .addAction(0, modeLabel, modeIntent)
             .addAction(0, getString(R.string.shield_notif_stop), stopIntent)
             .build()
     }
@@ -537,13 +576,23 @@ class ScreenShieldService : Service() {
         const val ACTION_START = "com.example.service.ACTION_START_SHIELD"
         const val ACTION_STOP = "com.example.service.ACTION_STOP_SHIELD"
         const val ACTION_TOGGLE_PAUSE = "com.example.service.ACTION_TOGGLE_PAUSE"
+        const val ACTION_SWITCH_RENDER_MODE = "com.example.service.ACTION_SWITCH_RENDER_MODE"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
+        const val EXTRA_LAUNCH_PACKAGE = "extra_launch_package"
+        const val EXTRA_RENDER_MODE = "extra_render_mode"
         private const val CHANNEL_ID = "ghadd_shield_channel"
         private const val NOTIFICATION_ID = 4401
 
         private val _statusFlow = MutableStateFlow(ScreenShieldStatus.STOPPED)
         val statusFlow: StateFlow<ScreenShieldStatus> = _statusFlow.asStateFlow()
+
+        private val _renderModeFlow = MutableStateFlow(BlurRenderMode.SHIELD_BOX)
+        val renderModeFlow: StateFlow<BlurRenderMode> = _renderModeFlow.asStateFlow()
+
+        fun setRenderMode(mode: BlurRenderMode) {
+            _renderModeFlow.value = mode
+        }
     }
 }
 
@@ -557,6 +606,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
     private var patches: Map<String, Bitmap> = emptyMap()
     private var blurStyle: BlurStyle = BlurStyle.GAUSSIAN
     private var blurIntensity: Float = 0.85f
+    private var renderMode: BlurRenderMode = BlurRenderMode.SHIELD_BOX
     private var lastUpdateUptimeMs: Long = 0L
     private var lastDrawUptimeMs: Long = 0L
     private var vsyncActive = false
@@ -602,11 +652,19 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         }
     }
 
+    fun setRenderMode(mode: BlurRenderMode) {
+        if (this.renderMode != mode) {
+            this.renderMode = mode
+            invalidate()
+        }
+    }
+
     fun updateMasks(
         groups: List<GroupedBlurRegion>,
         patches: Map<String, Bitmap>,
         style: BlurStyle,
-        intensity: Float
+        intensity: Float,
+        renderMode: BlurRenderMode
     ) {
         val oldPatches = this.patches
         this.groups = groups.filter {
@@ -615,6 +673,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         this.patches = patches
         this.blurStyle = style
         this.blurIntensity = intensity.coerceIn(0.25f, 1.0f)
+        this.renderMode = renderMode
         val now = SystemClock.uptimeMillis()
         this.lastUpdateUptimeMs = if (this.groups.isEmpty()) 0L else now
         this.lastDrawUptimeMs = now
@@ -690,12 +749,15 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                 } else {
                     Color.argb((232 + intensity * 23).roundToInt().coerceIn(232, 255), 108, 114, 120)
                 }
-                canvas.drawRoundRect(drawRect, corner, corner, fallbackPaint)
+                if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
+                    canvas.drawOval(drawRect, fallbackPaint)
+                } else {
+                    canvas.drawRoundRect(drawRect, corner, corner, fallbackPaint)
+                }
                 continue
             }
 
             if (patch != null && !patch.isRecycled) {
-                // Soft-edged Shield Box Blur using natural Gaussian-blurred patch from the real screen frame.
                 val saveLayerId = canvas.saveLayer(drawRect, null)
                 val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.11f).coerceIn(6f, 28f)
                 if (kotlin.math.abs(featherPx - lastMaskFeatherPx) > 1.5f) {
@@ -705,27 +767,43 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                     }
                 }
                 val inset = minOf(drawRect.width(), drawRect.height()) * 0.05f
-                canvas.drawRoundRect(
-                    drawRect.left + inset,
-                    drawRect.top + inset,
-                    drawRect.right - inset,
-                    drawRect.bottom - inset,
-                    corner,
-                    corner,
-                    maskShapePaint
-                )
+                if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
+                    canvas.drawOval(
+                        drawRect.left + inset,
+                        drawRect.top + inset,
+                        drawRect.right - inset,
+                        drawRect.bottom - inset,
+                        maskShapePaint
+                    )
+                } else {
+                    canvas.drawRoundRect(
+                        drawRect.left + inset,
+                        drawRect.top + inset,
+                        drawRect.right - inset,
+                        drawRect.bottom - inset,
+                        corner,
+                        corner,
+                        maskShapePaint
+                    )
+                }
                 bmpPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
                 srcRect.set(0, 0, patch.width, patch.height)
                 canvas.drawBitmap(patch, srcRect, drawRect, bmpPaint)
                 bmpPaint.xfermode = null
-                // Light frosted sheen so coverage reads cleanly as natural Shield Box Blur without flat opacity.
                 edgeTintPaint.color = Color.argb((22 + intensity * 30).roundToInt().coerceIn(22, 52), 235, 238, 242)
-                canvas.drawRoundRect(drawRect, corner, corner, edgeTintPaint)
+                if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
+                    canvas.drawOval(drawRect, edgeTintPaint)
+                } else {
+                    canvas.drawRoundRect(drawRect, corner, corner, edgeTintPaint)
+                }
                 canvas.restoreToCount(saveLayerId)
             } else {
-                // Graceful translucent neutral frosted blur fallback if patch isn't ready yet.
                 fallbackPaint.color = Color.argb((196 + intensity * 42).roundToInt().coerceIn(196, 238), 118, 122, 128)
-                canvas.drawRoundRect(drawRect, corner, corner, fallbackPaint)
+                if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
+                    canvas.drawOval(drawRect, fallbackPaint)
+                } else {
+                    canvas.drawRoundRect(drawRect, corner, corner, fallbackPaint)
+                }
             }
         }
     }

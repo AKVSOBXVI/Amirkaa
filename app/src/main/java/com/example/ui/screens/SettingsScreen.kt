@@ -144,7 +144,7 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "يدعم درع الشاشة إذن الظهور فوق التطبيقات وصلاحية الوصول للاستخدام ${ltrToken("(Usage Access)")} لتحسين رصد التطبيقات المحمية والمستنسخة محلياً.",
+                text = "يدعم درع الشاشة إذن الظهور فوق التطبيقات والتقاط الشاشة ${ltrToken("(MediaProjection)")} وصلاحية الوصول للاستخدام ${ltrToken("(Usage Access)")} للعمل بالخلفية فوق التطبيقات الأصلية المثبتة.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
