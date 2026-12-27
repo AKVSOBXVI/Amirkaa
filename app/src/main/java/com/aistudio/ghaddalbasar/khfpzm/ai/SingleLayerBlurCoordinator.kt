@@ -174,6 +174,16 @@ class SingleLayerBlurCoordinator(
         const val SYNC_INTERVAL_NANOS = 10_000_000L
         const val DEFAULT_HOLD_TIMEOUT_MS = 220L
 
+        /**
+         * Computes VSYNC pacing interval aligned to the device refresh rate (~60Hz..144Hz),
+         * guaranteeing at least ~100Hz cadence on capable displays without excessive CPU churn.
+         */
+        fun effectiveSyncIntervalMs(displayRefreshRateHz: Float): Long {
+            val hz = if (displayRefreshRateHz.isFinite()) displayRefreshRateHz.coerceIn(60f, 144f) else TARGET_SYNC_HZ.toFloat()
+            val targetHz = maxOf(hz, TARGET_SYNC_HZ.toFloat())
+            return (1000f / targetHz).toLong().coerceIn(6L, 16L)
+        }
+
         fun isRealTrackId(trackId: String): Boolean {
             if (trackId.isBlank()) return false
             val parsed = trackId.toIntOrNull()

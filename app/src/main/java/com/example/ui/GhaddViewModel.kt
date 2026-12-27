@@ -14,6 +14,8 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
+import com.aistudio.ghaddalbasar.khfpzm.ai.MultiPersonMaskGrouper
 import com.example.ai.BlurRenderer
 import com.example.ai.PersonDetectorEngine
 import com.example.data.SettingsRepository
@@ -201,13 +203,15 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 blurTarget = activeSettings.blurTarget,
                 isStaticFrame = true
             )
-            val blurred = if (result.blurNormRects.isNotEmpty()) {
-                BlurRenderer.renderBlurredBitmap(
+            val grouped = MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
+            val blurred = if (grouped.isNotEmpty()) {
+                BlurRenderer.renderGroupedMasks(
                     source = original,
-                    normalizedRects = result.blurNormRects,
+                    groups = grouped,
                     style = activeSettings.blurStyle,
                     intensity = if (result.hasOverride) 1.0f else activeSettings.blurIntensity,
-                    grayscale = activeSettings.grayscaleBlur
+                    grayscale = activeSettings.grayscaleBlur,
+                    renderMode = BlurRenderMode.MEDIATOR_CONTOUR
                 )
             } else {
                 original.copy(Bitmap.Config.ARGB_8888, false)
