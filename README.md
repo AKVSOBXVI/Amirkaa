@@ -6,8 +6,12 @@
 
 بعد رفع المشروع إلى الفرع `main` (أو `master`) واكتمال سير العمل التلقائي في **GitHub Actions**، يصبح ملف APK جاهزاً للتنزيل المباشر بصيغة `.apk` بدون ملف مضغوط ZIP:
 
-- **رابط التنزيل المباشر لأحدث إصدار (GitHub Releases):**  
-  https://github.com/AKVSOBXVI/Amirka/releases/download/debug-latest/app-debug.apk
+- **رابط التنزيل المباشر لأحدث إصدار (GitHub
+- • رابط التنزيل المباشر لملف APK:
+
+https://github.com/AKVSOBXVI/Amirkaa/releases/download/debug-latest/app-debug.apk
+
+
 - **صفحة الإصدار (Latest Debug APK):**  
   https://github.com/AKVSOBXVI/Amirka/releases/tag/debug-latest
 - **مرفقات البناء (Actions Artifacts):**  
