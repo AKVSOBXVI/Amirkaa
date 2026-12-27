@@ -50,7 +50,9 @@ class SettingsRepository(private val context: Context) {
                 ?: AudioSensitivity.MEDIUM,
             audioActionMode = prefs[KEY_AUDIO_ACTION_MODE]?.let { runCatching { AudioActionMode.valueOf(it) }.getOrNull() }
                 ?: AudioActionMode.ALERT_ONLY,
-            audioVibrateOnAlert = prefs[KEY_AUDIO_VIBRATE] ?: true
+            audioVibrateOnAlert = prefs[KEY_AUDIO_VIBRATE] ?: true,
+            femaleAuditThreshold = (prefs[KEY_FEMALE_AUDIT_THRESHOLD] ?: 0.50f).coerceIn(0.35f, 0.75f),
+            maleAuditThreshold = (prefs[KEY_MALE_AUDIT_THRESHOLD] ?: 0.50f).coerceIn(0.35f, 0.75f)
         )
     }
 
@@ -148,6 +150,14 @@ class SettingsRepository(private val context: Context) {
         context.ghaddSettingsDataStore.edit { it[KEY_AUDIO_VIBRATE] = enabled }
     }
 
+    suspend fun updateFemaleAuditThreshold(threshold: Float) {
+        context.ghaddSettingsDataStore.edit { it[KEY_FEMALE_AUDIT_THRESHOLD] = threshold.coerceIn(0.35f, 0.75f) }
+    }
+
+    suspend fun updateMaleAuditThreshold(threshold: Float) {
+        context.ghaddSettingsDataStore.edit { it[KEY_MALE_AUDIT_THRESHOLD] = threshold.coerceIn(0.35f, 0.75f) }
+    }
+
     companion object {
         private val KEY_PERSON_FILTER = stringPreferencesKey("person_filter")
         private val KEY_BLUR_TARGET = stringPreferencesKey("blur_target")
@@ -168,5 +178,7 @@ class SettingsRepository(private val context: Context) {
         private val KEY_AUDIO_SENSITIVITY = stringPreferencesKey("audio_sensitivity")
         private val KEY_AUDIO_ACTION_MODE = stringPreferencesKey("audio_action_mode")
         private val KEY_AUDIO_VIBRATE = booleanPreferencesKey("audio_vibrate_on_alert")
+        private val KEY_FEMALE_AUDIT_THRESHOLD = floatPreferencesKey("female_audit_threshold")
+        private val KEY_MALE_AUDIT_THRESHOLD = floatPreferencesKey("male_audit_threshold")
     }
 }

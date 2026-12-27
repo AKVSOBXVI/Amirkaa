@@ -159,6 +159,22 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.updateAudioVibrate(enabled) }
     }
 
+    fun setFemaleAuditThreshold(threshold: Float) {
+        val clamped = threshold.coerceIn(0.35f, 0.75f)
+        viewModelScope.launch {
+            settingsRepository.updateFemaleAuditThreshold(clamped)
+            reprocessCurrentBitmapIfAny(femaleThreshold = clamped)
+        }
+    }
+
+    fun setMaleAuditThreshold(threshold: Float) {
+        val clamped = threshold.coerceIn(0.35f, 0.75f)
+        viewModelScope.launch {
+            settingsRepository.updateMaleAuditThreshold(clamped)
+            reprocessCurrentBitmapIfAny(maleThreshold = clamped)
+        }
+    }
+
     fun toggleStudioSmartLockAt(normX: Float, normY: Float) {
         val cur = _studioState.value
         val masks = cur.detectedMasks
@@ -308,7 +324,9 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         target: BlurTarget = settings.value.blurTarget,
         style: BlurStyle = settings.value.blurStyle,
         intensity: Float = settings.value.blurIntensity,
-        grayscale: Boolean = settings.value.grayscaleBlur
+        grayscale: Boolean = settings.value.grayscaleBlur,
+        femaleThreshold: Float = settings.value.femaleAuditThreshold,
+        maleThreshold: Float = settings.value.maleAuditThreshold
     ) {
         val original = _studioState.value.originalBitmap ?: return
         val overrideSettings = settings.value.copy(
@@ -316,7 +334,9 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
             blurTarget = target,
             blurStyle = style,
             blurIntensity = intensity,
-            grayscaleBlur = grayscale
+            grayscaleBlur = grayscale,
+            femaleAuditThreshold = femaleThreshold,
+            maleAuditThreshold = maleThreshold
         )
         reprocessJob?.cancel()
         reprocessJob = viewModelScope.launch {
@@ -337,7 +357,9 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 bitmap = original,
                 personFilter = activeSettings.personFilter,
                 blurTarget = activeSettings.blurTarget,
-                isStaticFrame = true
+                isStaticFrame = true,
+                femaleAuditThreshold = activeSettings.femaleAuditThreshold,
+                maleAuditThreshold = activeSettings.maleAuditThreshold
             )
             val autoLockId = if (activeSettings.smartLockEnabled) {
                 result.masks.maxByOrNull { it.targetNormBounds.width() * it.targetNormBounds.height() }?.trackingId

@@ -215,7 +215,9 @@ fun GhaddAlBasarApp(
                         onSmartLockBlurOthersChange = viewModel::setSmartLockBlurOthers,
                         onAudioSensitivityChange = viewModel::setAudioSensitivity,
                         onAudioActionModeChange = viewModel::setAudioActionMode,
-                        onAudioVibrateChange = viewModel::setAudioVibrate
+                        onAudioVibrateChange = viewModel::setAudioVibrate,
+                        onFemaleThresholdChange = viewModel::setFemaleAuditThreshold,
+                        onMaleThresholdChange = viewModel::setMaleAuditThreshold
                     )
                 }
             }

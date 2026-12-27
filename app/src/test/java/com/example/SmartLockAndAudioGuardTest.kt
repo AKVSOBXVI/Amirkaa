@@ -7,7 +7,10 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.RectF
 import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
+import com.aistudio.ghaddalbasar.khfpzm.ai.FacialStructureCues
+import com.aistudio.ghaddalbasar.khfpzm.ai.FemaleAppearanceAuditor
 import com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion
+import com.aistudio.ghaddalbasar.khfpzm.ai.MaleAppearanceAuditor
 import com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerFrame
 import com.aistudio.ghaddalbasar.khfpzm.ai.SmartLockState
 import com.aistudio.ghaddalbasar.khfpzm.ai.SmartLockTracker
@@ -148,10 +151,101 @@ class SmartLockAndAudioGuardTest {
         }
         assertTrue("Smart Lock badge/corners must render visibly above target", chromePixels > 10)
 
+        // Verify subtle soft green tracking corner/border chrome renders distinctly.
+        var greenChromePixels = 0
+        for (y in 20 until 215 step 2) {
+            for (x in 50 until 210 step 2) {
+                val px = smartLockBmp.getPixel(x, y)
+                if (px != src.getPixel(x, y) && Color.green(px) > Color.red(px) + 20 && Color.green(px) > Color.blue(px) + 10) {
+                    greenChromePixels++
+                }
+            }
+        }
+        assertTrue("Smart Lock must render subtle green tracking corners/badge accents", greenChromePixels > 8)
+
         src.recycle()
         shieldBmp.recycle()
         mediaBmp.recycle()
         smartLockBmp.recycle()
+    }
+
+    @Test
+    fun `natural feathered shield patch has transparent feathered corners and non solid interior`() {
+        val src = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888)
+        val c = Canvas(src)
+        c.drawColor(Color.rgb(20, 24, 30))
+        c.drawRect(60f, 60f, 120f, 180f, Paint().apply { color = Color.rgb(235, 195, 155) })
+        c.drawRect(120f, 60f, 180f, 180f, Paint().apply { color = Color.rgb(65, 95, 130) })
+
+        val patch = BlurRenderer.createNaturalFeatheredBoxBitmap(
+            source = src,
+            left = 60,
+            top = 60,
+            safeW = 120,
+            safeH = 120,
+            intensity = 0.85f,
+            grayscale = false,
+            rollAngleDeg = 0f,
+            isMergedGroup = false
+        )
+        assertNotNull(patch)
+        val bmp = patch!!
+        assertEquals("Outer corner of feathered shield patch must fade to transparent", 0, Color.alpha(bmp.getPixel(0, 0)))
+        val cxLeft = bmp.getPixel(bmp.width / 3, bmp.height / 2)
+        val cxRight = bmp.getPixel((bmp.width * 2) / 3, bmp.height / 2)
+        assertTrue("Center of feathered shield patch must remain opaque", Color.alpha(cxLeft) > 220)
+        assertNotEquals("Natural hazy shield patch must not flatten to a solid color", cxLeft, cxRight)
+
+        bmp.recycle()
+        src.recycle()
+    }
+
+    @Test
+    fun `female and male auditors obey independent threshold overrides without cross effect`() {
+        val femaleCues = FacialStructureCues(
+            faceAspectRatio = 1.25f,
+            jawToFaceWidthRatio = 0.74f,
+            chinSharpnessRatio = 0.36f,
+            browToEyeSpacingRatio = 0.11f,
+            landmarksAvailable = true
+        )
+        val femaleLoose = FemaleAppearanceAuditor.audit(
+            cues = femaleCues,
+            facialHairScore = 0.0f,
+            modelFemaleProbability = 0.45f,
+            thresholdOverride = 0.42f
+        )
+        val femaleStrict = FemaleAppearanceAuditor.audit(
+            cues = femaleCues,
+            facialHairScore = 0.0f,
+            modelFemaleProbability = 0.45f,
+            thresholdOverride = 0.72f
+        )
+        assertTrue("Lower female threshold must allow match", femaleLoose.isMatch)
+        assertFalse("Higher female threshold must block match", femaleStrict.isMatch)
+
+        val maleCues = FacialStructureCues(
+            faceAspectRatio = 1.20f,
+            jawToFaceWidthRatio = 0.88f,
+            chinSharpnessRatio = 0.52f,
+            browToEyeSpacingRatio = 0.065f,
+            noseToFaceRatio = 0.27f,
+            landmarksAvailable = true
+        )
+        val maleLoose = MaleAppearanceAuditor.audit(
+            cues = maleCues,
+            facialHairScore = 0.0f,
+            modelMaleProbability = 0.44f,
+            thresholdOverride = 0.42f
+        )
+        val maleStrict = MaleAppearanceAuditor.audit(
+            cues = maleCues,
+            facialHairScore = 0.0f,
+            modelMaleProbability = 0.44f,
+            thresholdOverride = 0.72f
+        )
+        assertTrue("Lower male threshold must allow match", maleLoose.isMatch)
+        assertFalse("Higher male threshold must block match", maleStrict.isMatch)
     }
 
     @Test

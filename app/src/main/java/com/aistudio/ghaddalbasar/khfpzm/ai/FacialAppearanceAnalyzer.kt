@@ -472,7 +472,11 @@ object FacialAppearanceAnalyzer {
         yawDeg: Float = 0f,
         childScore: Float = 0f,
         femaleVoiceCue: FemaleVoiceCue = FemaleVoiceCue(),
-        femaleVoiceScore: Float? = null
+        femaleVoiceScore: Float? = null,
+        femaleThresholdOverride: Float = FemaleAppearanceAuditor.REFERENCE_PROFILE.matchThreshold,
+        maleThresholdOverride: Float = MaleAppearanceAuditor.REFERENCE_PROFILE.matchThreshold,
+        femaleWeightScale: Float = 1.0f,
+        maleWeightScale: Float = 1.0f
     ): FacialAppearanceReport {
         val resolvedVoiceCue = if (!femaleVoiceCue.isActive && femaleVoiceScore != null && femaleVoiceScore.isFinite()) {
             val clamped = femaleVoiceScore.coerceIn(0f, 1f)
@@ -496,13 +500,17 @@ object FacialAppearanceAnalyzer {
             facialHairScore = facialHairScore,
             modelFemaleProbability = modelFemArg,
             femaleVoiceScore = resolvedVoiceScore,
-            femaleVoiceCue = resolvedVoiceCue
+            femaleVoiceCue = resolvedVoiceCue,
+            thresholdOverride = femaleThresholdOverride,
+            weightScale = femaleWeightScale
         )
         val maleAudit = MaleAppearanceAuditor.audit(
             cues = structureCues,
             facialHairScore = facialHairScore,
             modelMaleProbability = modelMaleArg,
-            shadowLikely = shadowLikely
+            shadowLikely = shadowLikely,
+            thresholdOverride = maleThresholdOverride,
+            weightScale = maleWeightScale
         )
 
         val ensemble = evaluateEnsembleCues(

@@ -27,7 +27,8 @@ class PersonDetectorEngine(context: Context) {
     val focusedGenderBlurEngine = FocusedGenderBlurEngine(
         context = appContext,
         genderClassifier = LiteRtGenderClassifier(appContext),
-        subjectSpeciesFilter = speciesFilter
+        subjectSpeciesFilter = speciesFilter,
+        flipConfirmFrames = 3
     )
 
     suspend fun detectMasks(
@@ -35,7 +36,9 @@ class PersonDetectorEngine(context: Context) {
         personFilter: PersonFilter,
         blurTarget: BlurTarget = BlurTarget.FULL_FACE,
         isStaticFrame: Boolean = false,
-        nowMs: Long = SystemClock.elapsedRealtime()
+        nowMs: Long = SystemClock.elapsedRealtime(),
+        femaleAuditThreshold: Float = 0.50f,
+        maleAuditThreshold: Float = 0.50f
     ): ProcessedFrameResult {
         val focusedTarget = when (blurTarget) {
             BlurTarget.EYES_ONLY -> com.aistudio.ghaddalbasar.khfpzm.ai.FocusedBlurTarget.FACIAL_FEATURES
@@ -47,7 +50,9 @@ class PersonDetectorEngine(context: Context) {
             personFilter = personFilter,
             blurTarget = focusedTarget,
             nowMs = nowMs,
-            isStaticFrame = isStaticFrame
+            isStaticFrame = isStaticFrame,
+            femaleThresholdOverride = femaleAuditThreshold,
+            maleThresholdOverride = maleAuditThreshold
         )
         return ProcessedFrameResult(
             masks = masks,

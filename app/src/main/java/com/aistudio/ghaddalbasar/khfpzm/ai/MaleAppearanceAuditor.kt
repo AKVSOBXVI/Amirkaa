@@ -54,8 +54,13 @@ object MaleAppearanceAuditor {
         cues: FacialStructureCues,
         facialHairScore: Float,
         modelMaleProbability: Float? = null,
-        shadowLikely: Boolean = false
+        shadowLikely: Boolean = false,
+        thresholdOverride: Float = REFERENCE_PROFILE.matchThreshold,
+        weightScale: Float = 1.0f
     ): MaleAuditResult {
+        val effectiveThreshold = thresholdOverride.takeIf { it.isFinite() }?.coerceIn(0.25f, 0.85f)
+            ?: REFERENCE_PROFILE.matchThreshold
+        val effectiveWeight = weightScale.takeIf { it.isFinite() }?.coerceIn(0.5f, 1.5f) ?: 1.0f
         val rawHair = facialHairScore.coerceIn(0f, 1f)
         // Exclude weak lighting shadows from counting as confirmed beard/mustache.
         val effectiveHair = if (shadowLikely && rawHair < NON_SHADOW_OVERRIDE_DENSITY) 0f else rawHair
@@ -111,7 +116,7 @@ object MaleAppearanceAuditor {
             0f
         }
 
-        val totalBoost = (cueBoost.coerceAtMost(MAX_CUE_BOOST) + hairBoost)
+        val totalBoost = ((cueBoost.coerceAtMost(MAX_CUE_BOOST) + hairBoost) * effectiveWeight)
             .coerceAtMost(MAX_CUE_BOOST + MAX_HAIR_BOOST)
         val baseProb = if (modelMaleProbability != null && modelMaleProbability.isFinite()) {
             modelMaleProbability.coerceIn(0f, 1f)
@@ -122,9 +127,9 @@ object MaleAppearanceAuditor {
 
         val isMatch = hasConfirmedFacialHair || when {
             modelMaleProbability != null && modelMaleProbability.isFinite() ->
-                finalScore > REFERENCE_PROFILE.matchThreshold
+                finalScore > effectiveThreshold
             else ->
-                matched.isNotEmpty() && finalScore > REFERENCE_PROFILE.matchThreshold
+                matched.isNotEmpty() && finalScore > effectiveThreshold
         }
 
         val reason = when {

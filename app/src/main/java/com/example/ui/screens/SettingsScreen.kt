@@ -52,7 +52,9 @@ fun SettingsScreen(
     onSmartLockBlurOthersChange: (Boolean) -> Unit = {},
     onAudioSensitivityChange: (AudioSensitivity) -> Unit = {},
     onAudioActionModeChange: (AudioActionMode) -> Unit = {},
-    onAudioVibrateChange: (Boolean) -> Unit = {}
+    onAudioVibrateChange: (Boolean) -> Unit = {},
+    onFemaleThresholdChange: (Float) -> Unit = {},
+    onMaleThresholdChange: (Float) -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -77,6 +79,48 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
+
+        SettingCard(title = "التدقيق المستقل للملامح") {
+            val femaleSensitivityPct = (((0.75f - settings.femaleAuditThreshold) / 0.40f) * 100f).roundToInt().coerceIn(0, 100)
+            val maleSensitivityPct = (((0.75f - settings.maleAuditThreshold) / 0.40f) * 100f).roundToInt().coerceIn(0, 100)
+            Text(
+                text = "حساسية مدقق ملامح المرأة ($femaleSensitivityPct%) • العتبة ${ltrToken("%.2f".format(settings.femaleAuditThreshold))}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Slider(
+                value = (0.75f - settings.femaleAuditThreshold).coerceIn(0f, 0.40f),
+                onValueChange = { onFemaleThresholdChange((0.75f - it).coerceIn(0.35f, 0.75f)) },
+                valueRange = 0f..0.40f,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier.testTag("settings_female_sensitivity_slider")
+            )
+            Text(
+                text = "حساسية مدقق ملامح الرجل ($maleSensitivityPct%) • العتبة ${ltrToken("%.2f".format(settings.maleAuditThreshold))}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Slider(
+                value = (0.75f - settings.maleAuditThreshold).coerceIn(0f, 0.40f),
+                onValueChange = { onMaleThresholdChange((0.75f - it).coerceIn(0.35f, 0.75f)) },
+                valueRange = 0f..0.40f,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier.testTag("settings_male_sensitivity_slider")
+            )
+            Text(
+                text = "يعمل كل مدقق بوزن وعتبة مستقلة تماماً لمنع التباس الوجوه أو تبدّل التصنيف، مع بقاء ${ltrToken("OVERRIDE_LINGERIE_BODY = 1.0f")} مفعّلاً دائماً كأولوية قصوى.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         SettingCard(title = stringResource(R.string.blur_target_title)) {

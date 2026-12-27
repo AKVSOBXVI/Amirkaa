@@ -229,7 +229,11 @@ class FocusedGenderBlurEngine(
         personFilter: PersonFilter,
         blurTarget: FocusedBlurTarget = FocusedBlurTarget.FULL_FACE,
         nowMs: Long = SystemClock.elapsedRealtime(),
-        isStaticFrame: Boolean = false
+        isStaticFrame: Boolean = false,
+        femaleThresholdOverride: Float = FemaleAppearanceAuditor.REFERENCE_PROFILE.matchThreshold,
+        maleThresholdOverride: Float = MaleAppearanceAuditor.REFERENCE_PROFILE.matchThreshold,
+        femaleWeightScale: Float = 1.0f,
+        maleWeightScale: Float = 1.0f
     ): List<FocusedBlurMask> {
         if (detectorClosed || bitmap.isRecycled || bitmap.width < 16 || bitmap.height < 16) {
             return emptyList()
@@ -337,7 +341,11 @@ class FocusedGenderBlurEngine(
                 hasModelScore = hasModelScore,
                 structureCues = structureCues,
                 facialHairScore = beardScore,
-                shadowLikely = shadowLikely
+                shadowLikely = shadowLikely,
+                femaleThresholdOverride = femaleThresholdOverride,
+                maleThresholdOverride = maleThresholdOverride,
+                femaleWeightScale = femaleWeightScale,
+                maleWeightScale = maleWeightScale
             )
             val rawFemaleProb = appearanceReport.femaleProbability
             val verifiedBeardScore = appearanceReport.facialHairScore
@@ -406,15 +414,19 @@ class FocusedGenderBlurEngine(
             val femaleAudit = appearanceReport.femaleAudit ?: FemaleAppearanceAuditor.audit(
                 cues = structureCues,
                 facialHairScore = beardScore,
-                modelFemaleProbability = if (hasModelScore) modelFemaleProb else null
+                modelFemaleProbability = if (hasModelScore) modelFemaleProb else null,
+                thresholdOverride = femaleThresholdOverride,
+                weightScale = femaleWeightScale
             )
             val maleAudit = appearanceReport.maleAudit ?: MaleAppearanceAuditor.audit(
                 cues = structureCues,
                 facialHairScore = beardScore,
-                modelMaleProbability = if (hasModelScore && modelFemaleProb != null) (1f - modelFemaleProb).coerceIn(0f, 1f) else null
+                modelMaleProbability = if (hasModelScore && modelFemaleProb != null) (1f - modelFemaleProb).coerceIn(0f, 1f) else null,
+                thresholdOverride = maleThresholdOverride,
+                weightScale = maleWeightScale
             )
             val orientInversion = appearanceReport.orientationCheck?.inversionSuspected == true
-            val shouldEmit = IndependentGenderFilterResolver.shouldEmitForFilter(
+            val rawShouldEmit = IndependentGenderFilterResolver.shouldEmitForFilter(
                 personFilter = personFilter,
                 femaleAudit = femaleAudit,
                 maleAudit = maleAudit,
@@ -422,7 +434,7 @@ class FocusedGenderBlurEngine(
                 hasValidRealTarget = true,
                 orientationInversionSuspected = orientInversion
             )
-            val emittedGender = if (classified.isOverrideLingerieBody) {
+            val rawEmittedGender = if (classified.isOverrideLingerieBody) {
                 if (femaleAudit.isMatch) DetectedGender.FEMALE else classified.gender
             } else {
                 IndependentGenderFilterResolver.resolveGenderLabel(
@@ -432,6 +444,20 @@ class FocusedGenderBlurEngine(
                     orientationInversionSuspected = orientInversion
                 )
             }
+            val holdLockedDecision = !isStaticFrame &&
+                classified.flipBlockedByHysteresis &&
+                !classified.isOverrideLingerieBody &&
+                classified.gender != DetectedGender.UNKNOWN
+            val shouldEmit = if (holdLockedDecision) {
+                when (personFilter) {
+                    PersonFilter.WOMEN_ONLY -> classified.gender == DetectedGender.FEMALE
+                    PersonFilter.MEN_ONLY -> classified.gender == DetectedGender.MALE
+                    PersonFilter.WOMEN_AND_MEN -> true
+                }
+            } else {
+                rawShouldEmit
+            }
+            val emittedGender = if (holdLockedDecision) classified.gender else rawEmittedGender
             val decisionReason = when {
                 classified.isOverrideLingerieBody -> "OVERRIDE_LINGERIE_BODY"
                 orientInversion -> "EXCLUDED_MODEL_ORIENTATION_CONFLICT:${appearanceReport.orientationCheck.warningReason}"
@@ -533,7 +559,11 @@ class FocusedGenderBlurEngine(
         sourceWidthPx: Int = frameBitmap?.width ?: 0,
         sourceHeightPx: Int = frameBitmap?.height ?: 0,
         isStaticFrame: Boolean = false,
-        femaleVoiceScore: Float? = null
+        femaleVoiceScore: Float? = null,
+        femaleThresholdOverride: Float = FemaleAppearanceAuditor.REFERENCE_PROFILE.matchThreshold,
+        maleThresholdOverride: Float = MaleAppearanceAuditor.REFERENCE_PROFILE.matchThreshold,
+        femaleWeightScale: Float = 1.0f,
+        maleWeightScale: Float = 1.0f
     ): List<FocusedBlurMask> {
         if (regions.isEmpty()) return emptyList()
         evictExpiredTracks(nowMs)
@@ -622,12 +652,16 @@ class FocusedGenderBlurEngine(
                 cues = regionCues,
                 facialHairScore = safeHair,
                 modelFemaleProbability = if (hasExplicitModelScore) safeRawFemale else null,
-                femaleVoiceScore = femaleVoiceScore
+                femaleVoiceScore = femaleVoiceScore,
+                thresholdOverride = femaleThresholdOverride,
+                weightScale = femaleWeightScale
             )
             val maleAudit = MaleAppearanceAuditor.audit(
                 cues = regionCues,
                 facialHairScore = safeHair,
-                modelMaleProbability = if (hasExplicitModelScore) (1f - safeRawFemale).coerceIn(0f, 1f) else null
+                modelMaleProbability = if (hasExplicitModelScore) (1f - safeRawFemale).coerceIn(0f, 1f) else null,
+                thresholdOverride = maleThresholdOverride,
+                weightScale = maleWeightScale
             )
             val orientCheck = if (hasExplicitModelScore) {
                 FacialAppearanceAnalyzer.checkModelOutputOrientation(
@@ -667,7 +701,7 @@ class FocusedGenderBlurEngine(
                 rollAngleDeg = motion.rollDeg
             )
 
-            val shouldEmit = IndependentGenderFilterResolver.shouldEmitForFilter(
+            val rawShouldEmit = IndependentGenderFilterResolver.shouldEmitForFilter(
                 personFilter = personFilter,
                 femaleAudit = femaleAudit,
                 maleAudit = maleAudit,
@@ -675,7 +709,7 @@ class FocusedGenderBlurEngine(
                 hasValidRealTarget = true,
                 orientationInversionSuspected = orientInversion
             )
-            val emittedGender = if (classified.isOverrideLingerieBody) {
+            val rawEmittedGender = if (classified.isOverrideLingerieBody) {
                 if (femaleAudit.isMatch) DetectedGender.FEMALE else classified.gender
             } else {
                 IndependentGenderFilterResolver.resolveGenderLabel(
@@ -685,6 +719,20 @@ class FocusedGenderBlurEngine(
                     orientationInversionSuspected = orientInversion
                 )
             }
+            val holdLockedDecision = !isStaticFrame &&
+                classified.flipBlockedByHysteresis &&
+                !classified.isOverrideLingerieBody &&
+                classified.gender != DetectedGender.UNKNOWN
+            val shouldEmit = if (holdLockedDecision) {
+                when (personFilter) {
+                    PersonFilter.WOMEN_ONLY -> classified.gender == DetectedGender.FEMALE
+                    PersonFilter.MEN_ONLY -> classified.gender == DetectedGender.MALE
+                    PersonFilter.WOMEN_AND_MEN -> true
+                }
+            } else {
+                rawShouldEmit
+            }
+            val emittedGender = if (holdLockedDecision) classified.gender else rawEmittedGender
             val decisionReason = when {
                 classified.isOverrideLingerieBody -> "OVERRIDE_LINGERIE_BODY"
                 orientInversion -> "EXCLUDED_MODEL_ORIENTATION_CONFLICT:${orientCheck.warningReason}"

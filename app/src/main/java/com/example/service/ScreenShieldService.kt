@@ -104,6 +104,8 @@ class ScreenShieldService : Service() {
     private val adaptiveResolution = AdaptiveResolutionController(baseWidth = 960, minWidth = 360)
     @Volatile
     private var lastInferenceMs: Long = 0L
+    @Volatile
+    private var smartLockManuallyDisabled: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -161,8 +163,10 @@ class ScreenShieldService : Service() {
             }
             ACTION_TOGGLE_SMART_LOCK -> {
                 if (smartLockTracker.currentState == SmartLockState.UNLOCKED) {
+                    smartLockManuallyDisabled = false
                     smartLockTracker.lock()
                 } else {
+                    smartLockManuallyDisabled = true
                     smartLockTracker.unlock()
                     _lockedTrackIdFlow.value = null
                 }
@@ -171,6 +175,7 @@ class ScreenShieldService : Service() {
                 return START_STICKY
             }
             ACTION_UNLOCK_SMART_LOCK -> {
+                smartLockManuallyDisabled = true
                 smartLockTracker.unlock()
                 _lockedTrackIdFlow.value = null
                 _smartLockStateFlow.value = SmartLockState.UNLOCKED
@@ -327,7 +332,9 @@ class ScreenShieldService : Service() {
                             personFilter = currentSettings.personFilter,
                             blurTarget = currentSettings.blurTarget,
                             isStaticFrame = false,
-                            nowMs = startMs
+                            nowMs = startMs,
+                            femaleAuditThreshold = currentSettings.femaleAuditThreshold,
+                            maleAuditThreshold = currentSettings.maleAuditThreshold
                         )
                     }.getOrNull() ?: return@launch
                     val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
@@ -429,7 +436,10 @@ class ScreenShieldService : Service() {
             )
         )
         val repairedFrames = applyGuardCommands(activeFrames, guardCommands)
-        val lockActive = settings.smartLockEnabled || smartLockTracker.currentState != SmartLockState.UNLOCKED
+        val activeRenderMode = _renderModeFlow.value
+        val lockActive = settings.smartLockEnabled ||
+            smartLockTracker.currentState != SmartLockState.UNLOCKED ||
+            (activeRenderMode == BlurRenderMode.SHIELD_BOX && !smartLockManuallyDisabled)
         val groupedRegions: List<GroupedBlurRegion>
         if (lockActive) {
             if (smartLockTracker.currentState == SmartLockState.UNLOCKED) {
@@ -472,10 +482,9 @@ class ScreenShieldService : Service() {
             groupedRegions = MultiPersonMaskGrouper.groupSingleLayerFrames(repairedFrames)
         }
 
-        // Compute natural hazy blurred patches (for Shield Mode / Smart Lock) & uniform color off the UI thread.
+        // Compute natural feathered hazy box bitmaps (for Shield Mode / Smart Lock) & uniform color off the UI thread.
         val colorMap = HashMap<String, Int>(groupedRegions.size)
         val patchMap = HashMap<String, Bitmap>(groupedRegions.size)
-        val activeRenderMode = _renderModeFlow.value
         val hasSource = !sourceBitmap.isRecycled && sourceBitmap.width > 2 && sourceBitmap.height > 2
         val bw = sourceBitmap.width.toFloat()
         val bh = sourceBitmap.height.toFloat()
@@ -504,14 +513,16 @@ class ScreenShieldService : Service() {
                 val pt = (top - py).coerceIn(0, sourceBitmap.height - 1)
                 val pw = (rw + px * 2).coerceAtLeast(2).coerceAtMost(sourceBitmap.width - pl)
                 val ph = (rh + py * 2).coerceAtLeast(2).coerceAtMost(sourceBitmap.height - pt)
-                BlurRenderer.createNaturalHazyBoxPatch(
+                BlurRenderer.createNaturalFeatheredBoxBitmap(
                     source = sourceBitmap,
                     left = pl,
                     top = pt,
                     safeW = pw,
                     safeH = ph,
                     intensity = if (group.isOverrideLingerieBody) 1.0f else currentSettings.blurIntensity,
-                    grayscale = currentSettings.grayscaleBlur
+                    grayscale = currentSettings.grayscaleBlur,
+                    rollAngleDeg = group.rollAngleDeg,
+                    isMergedGroup = group.isMergedGroup
                 )?.let { patchMap[group.groupId] = it }
             }
         }
@@ -725,7 +736,6 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val patchPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val clipPath = Path()
     private var lastBoxFeatherPx = -1f
     private val drawRect = RectF()
     private val faceRectPx = RectF()
@@ -872,19 +882,13 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                     (faceRectPx.bottom + padY).coerceIn(0f, vh)
                 )
                 val corner = (minOf(drawRect.width(), drawRect.height()) * 0.20f).coerceIn(8f, 38f)
+                val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.10f).coerceIn(4f, 30f)
+                val inset = featherPx * 0.85f
                 val patch = boxPatches[group.groupId]
                 if (patch != null && !patch.isRecycled) {
-                    canvas.save()
-                    if (applyTilt) {
-                        canvas.rotate(tiltDeg, drawRect.centerX(), drawRect.centerY())
-                    }
-                    clipPath.reset()
-                    clipPath.addRoundRect(drawRect, corner, corner, Path.Direction.CW)
-                    canvas.clipPath(clipPath)
+                    // Patch already carries silky DST_IN feathered alpha edges & rotation from BlurRenderer.
                     canvas.drawBitmap(patch, null, drawRect, patchPaint)
-                    canvas.restore()
                 } else {
-                    val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.10f).coerceIn(4f, 30f)
                     if (kotlin.math.abs(featherPx - lastBoxFeatherPx) > 1.5f) {
                         lastBoxFeatherPx = featherPx
                         runCatching {
@@ -892,7 +896,6 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                         }
                     }
                     boxPaint.color = Color.argb(235, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
-                    val inset = featherPx * 0.85f
                     if (applyTilt) {
                         canvas.save()
                         canvas.rotate(tiltDeg, drawRect.centerX(), drawRect.centerY())
@@ -911,7 +914,13 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                     }
                 }
                 if (group.isSmartLocked) {
-                    BlurRenderer.drawSmartLockChrome(canvas, drawRect, tiltDeg)
+                    val chromeRect = RectF(
+                        drawRect.left + inset,
+                        drawRect.top + inset,
+                        drawRect.right - inset,
+                        drawRect.bottom - inset
+                    )
+                    BlurRenderer.drawSmartLockChrome(canvas, chromeRect, tiltDeg)
                 }
             }
         }

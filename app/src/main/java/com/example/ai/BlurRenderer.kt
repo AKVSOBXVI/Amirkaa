@@ -369,7 +369,7 @@ object BlurRenderer {
     }
 
     /**
-     * Draws subtle tracking corner L-brackets and a compact "قفل ذكي" badge around [rect].
+     * Draws subtle soft-green tracking corner L-brackets and a compact "قفل ذكي" badge around [rect].
      */
     fun drawSmartLockChrome(
         canvas: Canvas,
@@ -385,7 +385,8 @@ object BlurRenderer {
             strokeWidth = strokeW
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
-            color = Color.argb(215, 244, 244, 245)
+            // Subtle soft emerald green tracking corners matching the Smart Lock reference.
+            color = Color.argb(200, 74, 222, 128)
         }
 
         val inset = strokeW * 0.5f
@@ -412,7 +413,7 @@ object BlurRenderer {
         }
         canvas.drawPath(path, cornerPaint)
 
-        // Small clean pill badge "قفل ذكي" positioned above top edge (clamped inside canvas).
+        // Small clean pill badge "قفل ذكي" with subtle green dot & hairline border positioned above top edge.
         val textSizePx = (min(rect.width(), rect.height()) * 0.13f).coerceIn(13f, 26f)
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(245, 250, 250, 250)
@@ -421,9 +422,11 @@ object BlurRenderer {
             textAlign = Paint.Align.CENTER
         }
         val textWidth = textPaint.measureText(badgeText)
+        val dotRadius = (textSizePx * 0.20f).coerceIn(2.6f, 5.2f)
+        val dotGap = dotRadius * 1.9f
         val padH = textSizePx * 0.65f
         val padV = textSizePx * 0.32f
-        val pillW = textWidth + padH * 2f
+        val pillW = textWidth + padH * 2f + dotRadius * 2f + dotGap
         val pillH = textSizePx + padV * 2f
         val pillLeft = (rect.centerX() - pillW * 0.5f).coerceIn(4f, (canvas.width - pillW - 4f).coerceAtLeast(4f))
         val desiredTop = rect.top - pillH - 6f
@@ -432,24 +435,93 @@ object BlurRenderer {
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.argb(210, 24, 24, 28)
+            color = Color.argb(215, 20, 24, 22)
         }
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 1.4f
-            color = Color.argb(140, 212, 212, 216)
+            color = Color.argb(175, 74, 222, 128)
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(230, 74, 222, 128)
         }
         val radius = pillH * 0.5f
         canvas.drawRoundRect(pillRect, radius, radius, bgPaint)
         canvas.drawRoundRect(pillRect, radius, radius, borderPaint)
 
+        val dotCx = pillRect.right - padH - dotRadius
+        canvas.drawCircle(dotCx, pillRect.centerY(), dotRadius, dotPaint)
+
         val fm = textPaint.fontMetrics
         val textBaseline = pillRect.centerY() - (fm.ascent + fm.descent) * 0.5f
-        canvas.drawText(badgeText, pillRect.centerX(), textBaseline, textPaint)
+        val textCx = pillRect.left + padH + textWidth * 0.5f
+        canvas.drawText(badgeText, textCx, textBaseline, textPaint)
 
         if (applyTilt) {
             canvas.restore()
         }
+    }
+
+    /**
+     * Builds a feathered rounded-rectangle natural hazy blur bitmap shared identically by
+     * [BlurRenderer] (photos/video/capture) and `ScreenShieldService` (live overlay).
+     */
+    fun createNaturalFeatheredBoxBitmap(
+        source: Bitmap,
+        left: Int,
+        top: Int,
+        safeW: Int,
+        safeH: Int,
+        intensity: Float = 0.85f,
+        grayscale: Boolean = false,
+        rollAngleDeg: Float = 0f,
+        isMergedGroup: Boolean = false
+    ): Bitmap? {
+        if (source.isRecycled || safeW <= 1 || safeH <= 1) return null
+        val patch = createNaturalHazyBoxPatch(
+            source = source,
+            left = left,
+            top = top,
+            safeW = safeW,
+            safeH = safeH,
+            intensity = intensity,
+            grayscale = grayscale
+        ) ?: return null
+
+        val masked = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val mc = Canvas(masked)
+        mc.drawBitmap(patch, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+
+        val alphaBmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val ac = Canvas(alphaBmp)
+        val featherPx = (min(safeW, safeH) * 0.10f).coerceIn(4f, 30f)
+        val inset = featherPx * 0.85f
+        val innerRect = RectF(inset, inset, safeW - inset, safeH - inset)
+        val corner = (min(innerRect.width(), innerRect.height()) * 0.20f).coerceIn(8f, 38f)
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            setStyle(Paint.Style.FILL)
+            runCatching { maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
+        }
+        val applyTilt = !isMergedGroup && abs(rollAngleDeg) >= 1.5f
+        if (applyTilt) {
+            ac.save()
+            ac.rotate(rollAngleDeg.coerceIn(-45f, 45f), innerRect.centerX(), innerRect.centerY())
+        }
+        ac.drawRoundRect(innerRect, corner, corner, maskPaint)
+        if (applyTilt) {
+            ac.restore()
+        }
+
+        val dstIn = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
+        mc.drawBitmap(alphaBmp, 0f, 0f, dstIn)
+
+        if (!patch.isRecycled) patch.recycle()
+        if (!alphaBmp.isRecycled) alphaBmp.recycle()
+        return masked
     }
 
     private fun drawRegion(
@@ -626,54 +698,26 @@ object BlurRenderer {
         val safeH = expanded.height().roundToInt().coerceAtLeast(2).coerceAtMost(source.height - eTop)
         if (safeW <= 1 || safeH <= 1) return null
 
-        val patch = createNaturalHazyBoxPatch(
+        val masked = createNaturalFeatheredBoxBitmap(
             source = source,
             left = eLeft,
             top = eTop,
             safeW = safeW,
             safeH = safeH,
             intensity = intensity,
-            grayscale = grayscale
+            grayscale = grayscale,
+            rollAngleDeg = rollAngleDeg,
+            isMergedGroup = isMergedGroup
         ) ?: return null
 
-        val masked = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
-        val mc = Canvas(masked)
-        mc.drawBitmap(patch, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-
-        val alphaBmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
-        val ac = Canvas(alphaBmp)
         val featherPx = (min(safeW, safeH) * 0.10f).coerceIn(4f, 30f)
         val inset = featherPx * 0.85f
-        val innerRect = RectF(inset, inset, safeW - inset, safeH - inset)
-        val corner = (min(innerRect.width(), innerRect.height()) * 0.20f).coerceIn(8f, 38f)
-        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            setStyle(Paint.Style.FILL)
-            runCatching { maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
-        }
-        val applyTilt = !isMergedGroup && abs(rollAngleDeg) >= 1.5f
-        if (applyTilt) {
-            ac.save()
-            ac.rotate(rollAngleDeg.coerceIn(-45f, 45f), innerRect.centerX(), innerRect.centerY())
-        }
-        ac.drawRoundRect(innerRect, corner, corner, maskPaint)
-        if (applyTilt) {
-            ac.restore()
-        }
-
-        val dstIn = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-        }
-        mc.drawBitmap(alphaBmp, 0f, 0f, dstIn)
         canvas.drawBitmap(
             masked,
             Rect(0, 0, safeW, safeH),
             RectF(eLeft.toFloat(), eTop.toFloat(), (eLeft + safeW).toFloat(), (eTop + safeH).toFloat()),
             null
         )
-
-        if (!patch.isRecycled) patch.recycle()
-        if (!alphaBmp.isRecycled) alphaBmp.recycle()
         if (!masked.isRecycled) masked.recycle()
         return RectF(eLeft + inset, eTop + inset, eLeft + safeW - inset, eTop + safeH - inset)
     }
@@ -714,8 +758,7 @@ object BlurRenderer {
             setStyle(Paint.Style.FILL)
             runCatching { maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
         }
-        // Subtle base oval blended tightly inside contour guarantees zero gaps across eyes/nose/mouth.
-        drawUniformHazyOval(canvas, clampOval, rollAngleDeg, rgbColor)
+        // Draw ONLY the smooth feathered organic contour so hair, beard, and background stay excluded.
         canvas.drawPath(path, paint)
     }
 

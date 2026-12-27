@@ -63,8 +63,13 @@ object FemaleAppearanceAuditor {
         facialHairScore: Float,
         modelFemaleProbability: Float? = null,
         femaleVoiceScore: Float? = null,
-        femaleVoiceCue: FemaleVoiceCue? = null
+        femaleVoiceCue: FemaleVoiceCue? = null,
+        thresholdOverride: Float = REFERENCE_PROFILE.matchThreshold,
+        weightScale: Float = 1.0f
     ): FemaleAuditResult {
+        val effectiveThreshold = thresholdOverride.takeIf { it.isFinite() }?.coerceIn(0.25f, 0.85f)
+            ?: REFERENCE_PROFILE.matchThreshold
+        val effectiveWeight = weightScale.takeIf { it.isFinite() }?.coerceIn(0.5f, 1.5f) ?: 1.0f
         val hair = facialHairScore.coerceIn(0f, 1f)
         val exceedsCleanFaceLimit = hair > REFERENCE_PROFILE.maxFacialHairScore
         val matched = ArrayList<String>(9)
@@ -134,7 +139,7 @@ object FemaleAppearanceAuditor {
             0f
         }
 
-        val clampedBoost = (cueBoost.coerceAtMost(MAX_CUE_BOOST) + voiceBoost)
+        val clampedBoost = ((cueBoost.coerceAtMost(MAX_CUE_BOOST) + voiceBoost) * effectiveWeight)
             .coerceAtMost(MAX_CUE_BOOST + MAX_VOICE_BOOST)
         val hairPenalty = if (exceedsCleanFaceLimit) {
             (hair * DENSE_HAIR_PENALTY_WEIGHT).coerceIn(0.10f, MAX_DENSE_HAIR_PENALTY)
@@ -149,12 +154,12 @@ object FemaleAppearanceAuditor {
         }
         val finalScore = (baseProb + clampedBoost - hairPenalty).coerceIn(0f, 1f)
 
-        // Mandatory rule: facialHairScore MUST be <= 0.08f, AND strictly above 0.50f (never blur neutral ties).
+        // Mandatory rule: facialHairScore MUST be <= 0.08f, AND strictly above effectiveThreshold (never blur neutral ties).
         val isMatch = !exceedsCleanFaceLimit && when {
             modelFemaleProbability != null && modelFemaleProbability.isFinite() ->
-                finalScore > REFERENCE_PROFILE.matchThreshold
+                finalScore > effectiveThreshold
             else ->
-                matched.isNotEmpty() && finalScore > REFERENCE_PROFILE.matchThreshold
+                matched.isNotEmpty() && finalScore > effectiveThreshold
         }
 
         val reason = when {

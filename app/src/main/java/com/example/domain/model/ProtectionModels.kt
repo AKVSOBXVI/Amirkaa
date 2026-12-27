@@ -132,7 +132,9 @@ data class AppSettings(
     val audioGuardEnabled: Boolean = false,
     val audioSensitivity: AudioSensitivity = AudioSensitivity.MEDIUM,
     val audioActionMode: AudioActionMode = AudioActionMode.ALERT_ONLY,
-    val audioVibrateOnAlert: Boolean = true
+    val audioVibrateOnAlert: Boolean = true,
+    val femaleAuditThreshold: Float = 0.50f,
+    val maleAuditThreshold: Float = 0.50f
 )
 
 data class ClonedAppTemplate(
