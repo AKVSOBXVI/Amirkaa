@@ -41,9 +41,13 @@ object BlurRenderer {
     private const val BASE_HAZE_G = 111f
     private const val BASE_HAZE_B = 103f
 
-    private const val SHIELD_SILVER_R = 178f
-    private const val SHIELD_SILVER_G = 183f
-    private const val SHIELD_SILVER_B = 190f
+    private const val SHIELD_SILVER_R = 172f
+    private const val SHIELD_SILVER_G = 176f
+    private const val SHIELD_SILVER_B = 184f
+
+    const val SHIELD_SIDE_EXPAND_RATIO = 0.22f
+    const val SHIELD_TOP_HAIR_EXPAND_RATIO = 0.36f
+    const val SHIELD_BOTTOM_CHIN_EXPAND_RATIO = 0.16f
 
     // Tight forehead-to-chin oval framing (excludes scalp hair, side hair, and background).
     const val OVAL_SIDE_EXPAND_RATIO = 0.03f
@@ -346,6 +350,28 @@ object BlurRenderer {
     }
 
     /**
+     * Computes a soft rounded-square/rectangular Shield Mode box covering the FULL face
+     * PLUS scalp hair above the forehead and side hair/ears while clamping to frame bounds.
+     */
+    fun computeShieldFaceAndHairBox(
+        faceRect: RectF,
+        maxWidth: Float,
+        maxHeight: Float,
+        isMergedGroup: Boolean = false
+    ): RectF {
+        val fw = faceRect.width()
+        val fh = faceRect.height()
+        val sidePad = fw * if (isMergedGroup) 0.24f else SHIELD_SIDE_EXPAND_RATIO
+        val topPad = fh * if (isMergedGroup) 0.38f else SHIELD_TOP_HAIR_EXPAND_RATIO
+        val bottomPad = fh * if (isMergedGroup) 0.20f else SHIELD_BOTTOM_CHIN_EXPAND_RATIO
+        val l = (faceRect.left - sidePad).coerceIn(0f, maxWidth)
+        val t = (faceRect.top - topPad).coerceIn(0f, maxHeight)
+        val r = (faceRect.right + sidePad).coerceIn(l + 2f, maxWidth)
+        val b = (faceRect.bottom + bottomPad).coerceIn(t + 2f, maxHeight)
+        return RectF(l, t, r, b)
+    }
+
+    /**
      * Builds a smooth feathered unit-circle [RadialGradient] transformed to cover [ovalRect]
      * and rotated around its center by [rollAngleDeg]:
      * - Inner core (`0.00..0.78`): 100% opaque uniform brownish-gray (completely hides all facial features).
@@ -640,10 +666,10 @@ object BlurRenderer {
 
         val alphaBmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
         val ac = Canvas(alphaBmp)
-        val featherPx = (min(safeW, safeH) * 0.14f).coerceIn(6f, 38f)
-        val inset = featherPx * 0.90f
+        val featherPx = (min(safeW, safeH) * 0.15f).coerceIn(6f, 40f)
+        val inset = featherPx * 0.85f
         val innerRect = RectF(inset, inset, safeW - inset, safeH - inset)
-        val corner = (min(innerRect.width(), innerRect.height()) * 0.26f).coerceIn(12f, 48f)
+        val corner = (min(innerRect.width(), innerRect.height()) * 0.20f).coerceIn(12f, 44f)
         val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             setStyle(Paint.Style.FILL)
@@ -828,15 +854,11 @@ object BlurRenderer {
         rollAngleDeg: Float,
         isMergedGroup: Boolean
     ): RectF? {
-        val padXFactor = if (isMergedGroup) 0.14f else 0.11f
-        val padYFactor = if (isMergedGroup) 0.16f else 0.14f
-        val padX = rect.width() * padXFactor
-        val padY = rect.height() * padYFactor
-        val expanded = RectF(
-            (rect.left - padX).coerceIn(0f, source.width.toFloat()),
-            (rect.top - padY).coerceIn(0f, source.height.toFloat()),
-            (rect.right + padX).coerceIn(0f, source.width.toFloat()),
-            (rect.bottom + padY).coerceIn(0f, source.height.toFloat())
+        val expanded = computeShieldFaceAndHairBox(
+            faceRect = rect,
+            maxWidth = source.width.toFloat(),
+            maxHeight = source.height.toFloat(),
+            isMergedGroup = isMergedGroup
         )
         val eLeft = expanded.left.roundToInt().coerceIn(0, (source.width - 1).coerceAtLeast(0))
         val eTop = expanded.top.roundToInt().coerceIn(0, (source.height - 1).coerceAtLeast(0))
@@ -856,8 +878,8 @@ object BlurRenderer {
             isMergedGroup = isMergedGroup
         ) ?: return null
 
-        val featherPx = (min(safeW, safeH) * 0.14f).coerceIn(6f, 38f)
-        val inset = featherPx * 0.90f
+        val featherPx = (min(safeW, safeH) * 0.15f).coerceIn(6f, 40f)
+        val inset = featherPx * 0.85f
         canvas.drawBitmap(
             masked,
             Rect(0, 0, safeW, safeH),

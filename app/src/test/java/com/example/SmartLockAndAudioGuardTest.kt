@@ -603,4 +603,59 @@ class SmartLockAndAudioGuardTest {
         )
         src.recycle()
     }
+
+    @Test
+    fun `kalman lateral lock tracks fast left right sweeps smoothly and snaps cleanly on reversal`() {
+        val coord = com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator(holdTimeoutMs = 90L)
+        // Steady rightward sweep across 50ms intervals.
+        val f0 = coord.step("7", RectF(0.10f, 0.20f, 0.26f, 0.44f), nowMs = 0L)!!
+        assertEquals(0.18f, f0.unifiedBounds.centerX(), 0.002f)
+
+        val f1 = coord.step("7", RectF(0.14f, 0.20f, 0.30f, 0.44f), nowMs = 50L)!!
+        assertTrue("Velocity X must be positive during rightward sweep", f1.velocityX > 0.3f)
+
+        val f2 = coord.step("7", RectF(0.18f, 0.20f, 0.34f, 0.44f), nowMs = 100L)!!
+        assertTrue("Kalman prediction must hug lateral sweep tightly without trailing", kotlin.math.abs(f2.unifiedBounds.centerX() - 0.26f) < 0.015f)
+
+        // Sudden reversal leftward -> must snap cleanly with zero overshoot and negative velocity.
+        val f3 = coord.step("7", RectF(0.14f, 0.20f, 0.30f, 0.44f), nowMs = 150L)!!
+        assertTrue("Velocity X must flip immediately negative on reversal", f3.velocityX < 0f)
+        assertEquals(0.22f, f3.unifiedBounds.centerX(), 0.002f)
+
+        // Vanishes cleanly past holdTimeoutMs (90ms).
+        assertNotNull(coord.step("7", null, nowMs = 200L))
+        assertNull(coord.step("7", null, nowMs = 280L))
+    }
+
+    @Test
+    fun `shield face and hair box expands upward for scalp hair and wider on sides than media oval`() {
+        val face = RectF(100f, 120f, 200f, 240f)
+        val shieldBox = BlurRenderer.computeShieldFaceAndHairBox(face, maxWidth = 400f, maxHeight = 400f)
+        val mediaOval = BlurRenderer.computeForeheadToChinOvalRect(face, maxWidth = 400f, maxHeight = 400f)
+
+        assertTrue("Shield box must extend well above media oval to cover scalp hair", shieldBox.top < mediaOval.top - 20f)
+        assertTrue("Shield box must extend wider than media oval to cover side hair", shieldBox.left < mediaOval.left - 12f && shieldBox.right > mediaOval.right + 12f)
+        assertTrue("Shield box must include chin area cleanly", shieldBox.bottom > face.bottom)
+    }
+
+    @Test
+    fun `blurred video exporter yuv420 conversion produces valid nv12 and i420 planes`() {
+        val w = 4
+        val h = 4
+        val argb = IntArray(w * h) { Color.rgb(200, 120, 80) }
+        val nv12 = ByteArray(w * h * 3 / 2)
+        val i420 = ByteArray(w * h * 3 / 2)
+        com.example.media.BlurredVideoExporter.argbToNv12(argb, w, h, nv12)
+        com.example.media.BlurredVideoExporter.argbToI420(argb, w, h, i420)
+
+        // Y plane must match across NV12 and I420 and stay in BT.601 studio range.
+        for (i in 0 until w * h) {
+            assertEquals(nv12[i], i420[i])
+            val yUnsigned = nv12[i].toInt() and 0xFF
+            assertTrue("Expected realistic luma, got $yUnsigned", yUnsigned in 100..160)
+        }
+        // Interleaved UV in NV12 matches planar U/V in I420.
+        assertEquals(nv12[w * h], i420[w * h])
+        assertEquals(nv12[w * h + 1], i420[w * h + (w * h) / 4])
+    }
 }

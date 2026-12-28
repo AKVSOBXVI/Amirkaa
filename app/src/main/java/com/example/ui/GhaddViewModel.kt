@@ -69,7 +69,9 @@ data class StudioUiState(
     val smartLockedTrackId: Int? = null,
     val videoUri: Uri? = null,
     val videoTimeline: List<VideoTrackedKeyframe> = emptyList(),
-    val isAnalyzingVideo: Boolean = false
+    val isAnalyzingVideo: Boolean = false,
+    val isExportingVideo: Boolean = false,
+    val videoExportProgress: Int = 0
 )
 
 class GhaddViewModel(application: Application) : AndroidViewModel(application) {
@@ -427,16 +429,18 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     retriever.setDataSource(context, uri)
                     val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                    val maxSamples = 48
-                    val stepMs = if (durationMs > 0L) (durationMs / (maxSamples - 1).coerceAtLeast(1)).coerceAtLeast(90L) else 150L
+                    val maxSamples = 60
+                    val stepMs = if (durationMs > 0L) (durationMs / (maxSamples - 1).coerceAtLeast(1)).coerceAtLeast(80L) else 150L
                     val sampleTimes = if (durationMs > 0L) {
                         (0 until maxSamples).map { i -> min(durationMs, i * stepMs) }.distinct()
                     } else {
                         listOf(0L)
                     }
                     detectorEngine.resetTrackingState()
+                    val videoCoordinators = HashMap<String, com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator>()
                     for (tMs in sampleTimes) {
-                        val raw = retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        val raw = retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                            ?: retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                             ?: continue
                         val scaled = scaleVideoBitmap(raw, 720)
                         if (scaled !== raw && !raw.isRecycled) raw.recycle()
@@ -450,16 +454,46 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                                 femaleAuditThreshold = activeSettings.femaleAuditThreshold,
                                 maleAuditThreshold = activeSettings.maleAuditThreshold
                             )
-                            val groups = MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
-                            val colorMap = HashMap<String, Int>(groups.size)
+                            val rawGroups = MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
+                            val seenIds = HashSet<String>(rawGroups.size)
+                            val groups = ArrayList<GroupedBlurRegion>(rawGroups.size)
+                            val colorMap = HashMap<String, Int>(rawGroups.size)
                             val bw = scaled.width.toFloat()
                             val bh = scaled.height.toFloat()
-                            for (g in groups) {
-                                val gl = (g.bounds.left * bw).roundToInt().coerceIn(0, scaled.width - 1)
-                                val gt = (g.bounds.top * bh).roundToInt().coerceIn(0, scaled.height - 1)
-                                val gr = (g.bounds.right * bw).roundToInt().coerceIn(gl + 1, scaled.width)
-                                val gb = (g.bounds.bottom * bh).roundToInt().coerceIn(gt + 1, scaled.height)
-                                colorMap[g.groupId] = BlurRenderer.computeSkinToneHazeColor(
+                            for (g in rawGroups) {
+                                seenIds.add(g.groupId)
+                                val coord = videoCoordinators.getOrPut(g.groupId) {
+                                    com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator(holdTimeoutMs = 140L)
+                                }
+                                val stepped = coord.step(
+                                    trackId = g.groupId,
+                                    detectedBounds = g.bounds,
+                                    nowMs = tMs,
+                                    isOverrideLingerieBody = g.isOverrideLingerieBody,
+                                    rollAngleDeg = g.rollAngleDeg,
+                                    yawAngleDeg = g.yawAngleDeg,
+                                    contour = g.contour
+                                )
+                                val smoothed = if (stepped != null) {
+                                    g.copy(
+                                        bounds = stepped.unifiedBounds,
+                                        contour = stepped.contour,
+                                        velocityX = stepped.velocityX,
+                                        velocityY = stepped.velocityY,
+                                        velocityW = stepped.velocityW,
+                                        velocityH = stepped.velocityH,
+                                        rollAngleDeg = stepped.rollAngleDeg,
+                                        yawAngleDeg = stepped.yawAngleDeg
+                                    )
+                                } else {
+                                    g
+                                }
+                                groups.add(smoothed)
+                                val gl = (smoothed.bounds.left * bw).roundToInt().coerceIn(0, scaled.width - 1)
+                                val gt = (smoothed.bounds.top * bh).roundToInt().coerceIn(0, scaled.height - 1)
+                                val gr = (smoothed.bounds.right * bw).roundToInt().coerceIn(gl + 1, scaled.width)
+                                val gb = (smoothed.bounds.bottom * bh).roundToInt().coerceIn(gt + 1, scaled.height)
+                                colorMap[smoothed.groupId] = BlurRenderer.computeSkinToneHazeColor(
                                     source = scaled,
                                     left = gl,
                                     top = gt,
@@ -467,6 +501,30 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                                     safeH = gb - gt,
                                     grayscale = activeSettings.grayscaleBlur
                                 )
+                            }
+                            videoCoordinators.keys.toList().forEach { id ->
+                                if (id !in seenIds) {
+                                    val held = videoCoordinators[id]?.step(id, null, tMs)
+                                    if (held == null) {
+                                        videoCoordinators.remove(id)
+                                    } else {
+                                        groups.add(
+                                            GroupedBlurRegion(
+                                                groupId = id,
+                                                memberIds = listOf(id),
+                                                bounds = held.unifiedBounds,
+                                                contour = held.contour,
+                                                isOverrideLingerieBody = held.isOverrideLingerieBody,
+                                                velocityX = held.velocityX,
+                                                velocityY = held.velocityY,
+                                                velocityW = held.velocityW,
+                                                velocityH = held.velocityH,
+                                                rollAngleDeg = held.rollAngleDeg,
+                                                yawAngleDeg = held.yawAngleDeg
+                                            )
+                                        )
+                                    }
+                                }
                             }
                             collected.add(
                                 VideoTrackedKeyframe(
@@ -499,7 +557,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 videoTimeline = analyzed,
                 isAnalyzingVideo = false,
                 message = if (analyzed.isNotEmpty()) {
-                    "تتبع الفيديو جاهز (${analyzed.size} إطار مرجعي) • قناع الوسيط الموحّد متزامن مع VSYNC"
+                    "تتبع الفيديو جاهز (${analyzed.size} إطار مرجعي) • تصدير MP4 متواصل بقناع الوسيط"
                 } else {
                     "لم يتم رصد وجوه مطابقة للفلتر في الفيديو"
                 }
@@ -527,6 +585,11 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         femaleThreshold: Float = settings.value.femaleAuditThreshold,
         maleThreshold: Float = settings.value.maleAuditThreshold
     ) {
+        val activeVideoUri = _studioState.value.videoUri
+        if (activeVideoUri != null) {
+            loadAndBlurVideoFrame(activeVideoUri)
+            return
+        }
         val original = _studioState.value.originalBitmap ?: return
         val overrideSettings = settings.value.copy(
             personFilter = filter,
@@ -606,31 +669,47 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         val activeVideoUri = state.videoUri
         if (activeVideoUri != null) {
             val activeSettings = settings.value
-            val timeline = state.videoTimeline
             viewModelScope.launch {
-                _studioState.value = _studioState.value.copy(
+                val pendingJob = videoAnalysisJob
+                if (pendingJob?.isActive == true) {
+                    _studioState.value = _studioState.value.copy(
+                        isProcessing = true,
+                        isExportingVideo = true,
+                        videoExportProgress = 0,
+                        message = "جارٍ استكمال تتبع الإطارات قبل تصدير الفيديو..."
+                    )
+                    pendingJob.join()
+                }
+                val latestState = _studioState.value
+                val timeline = latestState.videoTimeline
+                _studioState.value = latestState.copy(
                     isProcessing = true,
-                    message = "جارٍ تصدير وحفظ الفيديو المموّه (0%)..."
+                    isExportingVideo = true,
+                    videoExportProgress = 0,
+                    message = "جارٍ تصدير وحفظ الفيديو المموّه MP4 (0%)..."
                 )
-                val saved = withContext(Dispatchers.IO) {
-                    BlurredVideoExporter.exportAndSaveToGallery(
+                val savedUri = withContext(Dispatchers.IO) {
+                    BlurredVideoExporter.exportAndSaveToGalleryUri(
                         context = getApplication(),
                         sourceUri = activeVideoUri,
                         timeline = timeline,
                         blurStyle = activeSettings.blurStyle,
-                        intensity = if (state.hasOverride) 1.0f else activeSettings.blurIntensity,
+                        intensity = if (latestState.hasOverride) 1.0f else activeSettings.blurIntensity,
                         grayscale = activeSettings.grayscaleBlur,
                         onProgress = { pct ->
                             _studioState.value = _studioState.value.copy(
-                                message = "جارٍ تصدير وحفظ الفيديو المموّه ($pct%)..."
+                                videoExportProgress = pct,
+                                message = "جارٍ تصدير وحفظ الفيديو المموّه MP4 ($pct%)..."
                             )
                         }
                     )
                 }
                 _studioState.value = _studioState.value.copy(
                     isProcessing = false,
-                    message = if (saved) {
-                        "تم حفظ الفيديو المموّه كاملاً في المعرض (Movies/GhaddAlBasar)"
+                    isExportingVideo = false,
+                    videoExportProgress = if (savedUri != null) 100 else 0,
+                    message = if (savedUri != null) {
+                        "تم حفظ الفيديو المموّه كاملاً (.mp4) في المعرض (Movies/GhaddAlBasar)"
                     } else {
                         "تعذر تصدير الفيديو المموّه على هذا الجهاز"
                     }
@@ -665,7 +744,77 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun shareBlurredImage(context: Context) {
-        val bmp = _studioState.value.blurredBitmap ?: return
+        val state = _studioState.value
+        val activeVideoUri = state.videoUri
+        if (activeVideoUri != null) {
+            val activeSettings = settings.value
+            viewModelScope.launch {
+                val pendingJob = videoAnalysisJob
+                if (pendingJob?.isActive == true) {
+                    _studioState.value = _studioState.value.copy(
+                        isProcessing = true,
+                        isExportingVideo = true,
+                        videoExportProgress = 0,
+                        message = "جارٍ استكمال تتبع الفيديو قبل المشاركة..."
+                    )
+                    pendingJob.join()
+                }
+                val latestState = _studioState.value
+                _studioState.value = latestState.copy(
+                    isProcessing = true,
+                    isExportingVideo = true,
+                    videoExportProgress = 0,
+                    message = "جارٍ تجهيز ملف MP4 المموّه للمشاركة (0%)..."
+                )
+                val sharedUri = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+                        val outFile = File(dir, "ghadd_video_share_${System.currentTimeMillis()}.mp4")
+                        val ok = BlurredVideoExporter.exportToFile(
+                            context = getApplication(),
+                            sourceUri = activeVideoUri,
+                            outputFile = outFile,
+                            timeline = latestState.videoTimeline,
+                            blurStyle = activeSettings.blurStyle,
+                            intensity = if (latestState.hasOverride) 1.0f else activeSettings.blurIntensity,
+                            grayscale = activeSettings.grayscaleBlur,
+                            onProgress = { pct ->
+                                _studioState.value = _studioState.value.copy(
+                                    videoExportProgress = pct,
+                                    message = "جارٍ تجهيز ملف MP4 المموّه للمشاركة ($pct%)..."
+                                )
+                            }
+                        )
+                        if (ok && outFile.exists() && outFile.length() > 0L) {
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                }
+                _studioState.value = _studioState.value.copy(
+                    isProcessing = false,
+                    isExportingVideo = false,
+                    videoExportProgress = if (sharedUri != null) 100 else 0,
+                    message = if (sharedUri != null) "تم تجهيز ملف الفيديو (.mp4) للمشاركة" else "تعذر تصدير الفيديو للمشاركة"
+                )
+                if (sharedUri != null) {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "video/mp4"
+                        putExtra(Intent.EXTRA_STREAM, sharedUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching {
+                        context.startActivity(Intent.createChooser(intent, "مشاركة الفيديو المموّه (MP4)"))
+                    }.onFailure {
+                        _studioState.value = _studioState.value.copy(message = "لا يوجد تطبيق متاح لمشاركة الفيديو")
+                    }
+                }
+            }
+            return
+        }
+
+        val bmp = state.blurredBitmap ?: return
         viewModelScope.launch {
             val uri = withContext(Dispatchers.IO) {
                 runCatching {

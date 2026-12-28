@@ -172,10 +172,11 @@ class SmartLockTracker(
         val targetIdStr = lockedTrackId.toString()
         val exactMatch = validFrames.firstOrNull { it.trackId == targetIdStr }
 
-        // Anti-transfer check: if exact ID teleported far across frame onto a different person, reject it.
+        // Anti-transfer check: allow fast lateral sweeps matching predicted velocity, reject sudden jumps onto another person.
+        val dtPredSec = ((nowMs - lastGoodTimestampMs).coerceIn(0L, 180L)) / 1000f
         val trustedMatch: SingleLayerFrame? = when {
-            exactMatch != null && (!hasLockedBounds || isSpatiallyConsistent(lockedBounds, exactMatch.unifiedBounds)) -> exactMatch
-            hasLockedBounds -> findClosestReassociationCandidate(validFrames, excludeId = targetIdStr)
+            exactMatch != null && (!hasLockedBounds || isSpatiallyConsistent(lockedBounds, exactMatch.unifiedBounds, dtPredSec)) -> exactMatch
+            hasLockedBounds -> findClosestReassociationCandidate(validFrames, excludeId = targetIdStr, dtPredSec = dtPredSec)
             else -> exactMatch
         }
 
@@ -325,16 +326,25 @@ class SmartLockTracker(
         }
 
         val dtSec = ((nowMs - lastGoodTimestampMs).coerceIn(10L, 500L)) / 1000f
-        val rawVx = (dx / dtSec).coerceIn(-2.5f, 2.5f)
-        val rawVy = (dy / dtSec).coerceIn(-2.5f, 2.5f)
+        val predCx = (lockedBounds.centerX() + velocityX * dtSec).coerceIn(0f, 1f)
+        val predCy = (lockedBounds.centerY() + velocityY * dtSec).coerceIn(0f, 1f)
+        val predW = (lockedBounds.width() + velocityW * dtSec).coerceIn(0.008f, 1.0f)
+        val predH = (lockedBounds.height() + velocityH * dtSec).coerceIn(0.008f, 1.0f)
+
+        val rawVx = (dx / dtSec).coerceIn(-3.0f, 3.0f)
+        val rawVy = (dy / dtSec).coerceIn(-3.0f, 3.0f)
         val rawVw = (dw / dtSec).coerceIn(-1.5f, 1.5f)
         val rawVh = (dh / dtSec).coerceIn(-1.5f, 1.5f)
-        val isReversal = (velocityX * rawVx < 0f) || (velocityY * rawVy < 0f)
+        val reversedX = velocityX * rawVx < 0f
+        val reversedY = velocityY * rawVy < 0f
+        val reversedW = velocityW * rawVw < 0f
+        val reversedH = velocityH * rawVh < 0f
+        val isReversal = reversedX || reversedY
 
-        velocityX = if (velocityX * rawVx < 0f) rawVx else velocityX * 0.45f + rawVx * 0.55f
-        velocityY = if (velocityY * rawVy < 0f) rawVy else velocityY * 0.45f + rawVy * 0.55f
-        velocityW = if (velocityW * rawVw < 0f) rawVw else velocityW * 0.45f + rawVw * 0.55f
-        velocityH = if (velocityH * rawVh < 0f) rawVh else velocityH * 0.45f + rawVh * 0.55f
+        val resX = next.centerX() - predCx
+        val resY = next.centerY() - predCy
+        val resW = next.width() - predW
+        val resH = next.height() - predH
 
         val speedNorm = hypot(rawVx.toDouble(), rawVy.toDouble()).toFloat()
         val alpha = SingleLayerBlurCoordinator.resolveAdaptiveSmoothingAlpha(
@@ -342,15 +352,26 @@ class SmartLockTracker(
             speedNormPerSec = speedNorm,
             isReversal = isReversal
         )
+        val beta = SingleLayerBlurCoordinator.resolveKalmanBeta(
+            speedNormPerSec = speedNorm,
+            isReversal = isReversal
+        )
 
-        val newCx = lockedBounds.centerX() + dx * alpha
-        val newCy = lockedBounds.centerY() + dy * alpha
-        val newW = (lockedBounds.width() + dw * alpha).coerceIn(0.008f, 1.0f)
-        val newH = (lockedBounds.height() + dh * alpha).coerceIn(0.008f, 1.0f)
+        val newCx = if (reversedX) next.centerX() else (predCx + resX * alpha).coerceIn(0f, 1f)
+        val newCy = if (reversedY) next.centerY() else (predCy + resY * alpha).coerceIn(0f, 1f)
+        val newW = (if (reversedW) next.width() else predW + resW * alpha).coerceIn(0.008f, 1.0f)
+        val newH = (if (reversedH) next.height() else predH + resH * alpha).coerceIn(0.008f, 1.0f)
+
+        velocityX = if (reversedX) rawVx else (velocityX + (beta * resX / dtSec)).coerceIn(-3.0f, 3.0f)
+        velocityY = if (reversedY) rawVy else (velocityY + (beta * resY / dtSec)).coerceIn(-3.0f, 3.0f)
+        velocityW = if (reversedW) rawVw else (velocityW + (beta * resW / dtSec)).coerceIn(-1.5f, 1.5f)
+        velocityH = if (reversedH) rawVh else (velocityH + (beta * resH / dtSec)).coerceIn(-1.5f, 1.5f)
+
         lockedBounds.set(clampRect(RectF(newCx - newW * 0.5f, newCy - newH * 0.5f, newCx + newW * 0.5f, newCy + newH * 0.5f)))
 
-        lockedRollDeg = (lockedRollDeg + dRoll * alpha).coerceIn(-45f, 45f)
-        lockedYawDeg = (lockedYawDeg + (incoming.yawAngleDeg.coerceIn(-60f, 60f) - lockedYawDeg) * alpha).coerceIn(-60f, 60f)
+        val rollAlpha = if (abs(dRoll) >= 8f) 0.94f else alpha
+        lockedRollDeg = (lockedRollDeg + dRoll * rollAlpha).coerceIn(-45f, 45f)
+        lockedYawDeg = (lockedYawDeg + (incoming.yawAngleDeg.coerceIn(-60f, 60f) - lockedYawDeg) * rollAlpha).coerceIn(-60f, 60f)
         if (incoming.contour.size >= 3) {
             lockedContour = incoming.contour.map { PointF(it.x, it.y) }
         }
@@ -381,11 +402,18 @@ class SmartLockTracker(
         contour = lockedContour.map { PointF(it.x, it.y) }
     )
 
-    private fun isSpatiallyConsistent(prev: RectF, candidate: RectF): Boolean {
-        val dist = hypot(
+    private fun isSpatiallyConsistent(prev: RectF, candidate: RectF, dtPredSec: Float = 0f): Boolean {
+        val predCx = (prev.centerX() + (velocityX * dtPredSec).coerceIn(-maxPredictShiftNorm, maxPredictShiftNorm)).coerceIn(0f, 1f)
+        val predCy = (prev.centerY() + (velocityY * dtPredSec).coerceIn(-maxPredictShiftNorm, maxPredictShiftNorm)).coerceIn(0f, 1f)
+        val distRaw = hypot(
             (candidate.centerX() - prev.centerX()).toDouble(),
             (candidate.centerY() - prev.centerY()).toDouble()
         ).toFloat()
+        val distPred = hypot(
+            (candidate.centerX() - predCx).toDouble(),
+            (candidate.centerY() - predCy).toDouble()
+        ).toFloat()
+        val dist = min(distRaw, distPred)
         val refDim = max(prev.width(), prev.height()).coerceAtLeast(0.05f)
         val maxAllowedJump = max(0.14f, refDim * 1.15f)
         if (dist > maxAllowedJump) return false
@@ -397,8 +425,11 @@ class SmartLockTracker(
 
     private fun findClosestReassociationCandidate(
         candidates: List<SingleLayerFrame>,
-        excludeId: String
+        excludeId: String,
+        dtPredSec: Float = 0f
     ): SingleLayerFrame? {
+        val predCx = (lockedBounds.centerX() + (velocityX * dtPredSec).coerceIn(-maxPredictShiftNorm, maxPredictShiftNorm)).coerceIn(0f, 1f)
+        val predCy = (lockedBounds.centerY() + (velocityY * dtPredSec).coerceIn(-maxPredictShiftNorm, maxPredictShiftNorm)).coerceIn(0f, 1f)
         val refDim = max(lockedBounds.width(), lockedBounds.height()).coerceAtLeast(0.05f)
         val maxGate = max(0.08f, refDim * 0.65f)
         var best: SingleLayerFrame? = null
@@ -406,8 +437,8 @@ class SmartLockTracker(
         for (f in candidates) {
             if (f.trackId == excludeId) continue
             val dist = hypot(
-                (f.unifiedBounds.centerX() - lockedBounds.centerX()).toDouble(),
-                (f.unifiedBounds.centerY() - lockedBounds.centerY()).toDouble()
+                (f.unifiedBounds.centerX() - predCx).toDouble(),
+                (f.unifiedBounds.centerY() - predCy).toDouble()
             ).toFloat()
             val areaPrev = (lockedBounds.width() * lockedBounds.height()).coerceAtLeast(1e-5f)
             val areaNext = (f.unifiedBounds.width() * f.unifiedBounds.height()).coerceAtLeast(1e-5f)

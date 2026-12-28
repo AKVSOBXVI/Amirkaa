@@ -523,13 +523,16 @@ class ScreenShieldService : Service() {
             )
             val needsBoxPatch = hasSource && (group.isSmartLocked || activeRenderMode == BlurRenderMode.SHIELD_BOX || group.isMergedGroup)
             if (needsBoxPatch && currentSettings.blurStyle != BlurStyle.SOLID_BLACK && currentSettings.blurStyle != BlurStyle.SOLID_GRAY) {
-                val pad = if (group.isMergedGroup) 0.14f else 0.10f
-                val px = (rw * pad).roundToInt()
-                val py = (rh * pad).roundToInt()
-                val pl = (left - px).coerceIn(0, sourceBitmap.width - 1)
-                val pt = (top - py).coerceIn(0, sourceBitmap.height - 1)
-                val pw = (rw + px * 2).coerceAtLeast(2).coerceAtMost(sourceBitmap.width - pl)
-                val ph = (rh + py * 2).coerceAtLeast(2).coerceAtMost(sourceBitmap.height - pt)
+                val expanded = BlurRenderer.computeShieldFaceAndHairBox(
+                    faceRect = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()),
+                    maxWidth = sourceBitmap.width.toFloat(),
+                    maxHeight = sourceBitmap.height.toFloat(),
+                    isMergedGroup = group.isMergedGroup
+                )
+                val pl = expanded.left.roundToInt().coerceIn(0, sourceBitmap.width - 1)
+                val pt = expanded.top.roundToInt().coerceIn(0, sourceBitmap.height - 1)
+                val pw = expanded.width().roundToInt().coerceAtLeast(2).coerceAtMost(sourceBitmap.width - pl)
+                val ph = expanded.height().roundToInt().coerceAtLeast(2).coerceAtMost(sourceBitmap.height - pt)
                 BlurRenderer.createNaturalFeatheredBoxBitmap(
                     source = sourceBitmap,
                     left = pl,
@@ -861,8 +864,8 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         val defaultColor = BlurRenderer.computeUniformBrownGrayColor(null, 0, 0, 0, 0)
         for (group in snapshot) {
             val b = group.bounds
-            val shiftX = if (group.isStaticFrozen) 0f else (group.velocityX * dtSec).coerceIn(-0.09f, 0.09f)
-            val shiftY = if (group.isStaticFrozen) 0f else (group.velocityY * dtSec).coerceIn(-0.09f, 0.09f)
+            val shiftX = if (group.isStaticFrozen) 0f else (group.velocityX * dtSec).coerceIn(-0.12f, 0.12f)
+            val shiftY = if (group.isStaticFrozen) 0f else (group.velocityY * dtSec).coerceIn(-0.12f, 0.12f)
             val deltaW = if (group.isStaticFrozen) 0f else (group.velocityW * dtSec).coerceIn(-0.09f, 0.09f)
             val deltaH = if (group.isStaticFrozen) 0f else (group.velocityH * dtSec).coerceIn(-0.09f, 0.09f)
             val predCx = b.centerX() + shiftX
@@ -889,18 +892,16 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                 val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
                 BlurRenderer.drawUniformHazyOval(canvas, oval, tiltDeg, rgbColor, ovalPaint)
             } else {
-                val padFactor = if (group.isMergedGroup) 0.14f else 0.10f
-                val padX = faceRectPx.width() * padFactor
-                val padY = faceRectPx.height() * padFactor
-                drawRect.set(
-                    (faceRectPx.left - padX).coerceIn(0f, vw),
-                    (faceRectPx.top - padY).coerceIn(0f, vh),
-                    (faceRectPx.right + padX).coerceIn(0f, vw),
-                    (faceRectPx.bottom + padY).coerceIn(0f, vh)
+                val expandedBox = BlurRenderer.computeShieldFaceAndHairBox(
+                    faceRect = faceRectPx,
+                    maxWidth = vw,
+                    maxHeight = vh,
+                    isMergedGroup = group.isMergedGroup
                 )
-                val corner = (minOf(drawRect.width(), drawRect.height()) * 0.22f).coerceIn(8f, 40f)
-                val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.14f).coerceIn(6f, 38f)
-                val inset = featherPx * 0.90f
+                drawRect.set(expandedBox)
+                val corner = (minOf(drawRect.width(), drawRect.height()) * 0.20f).coerceIn(12f, 44f)
+                val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.15f).coerceIn(6f, 40f)
+                val inset = featherPx * 0.85f
                 val patch = boxPatches[group.groupId]
                 if (patch != null && !patch.isRecycled) {
                     // Patch already carries silky DST_IN feathered alpha edges & rotation from BlurRenderer.

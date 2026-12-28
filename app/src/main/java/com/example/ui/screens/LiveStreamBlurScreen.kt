@@ -180,16 +180,14 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
             val tilt = group.rollAngleDeg.coerceIn(-45f, 45f)
 
             if (snap.renderMode == BlurRenderMode.SHIELD_BOX || group.isMergedGroup) {
-                val padX = rectPx.width() * 0.11f
-                val padY = rectPx.height() * 0.16f
-                val boxRect = RectF(
-                    (rectPx.left - padX).coerceIn(0f, vw),
-                    (rectPx.top - padY).coerceIn(0f, vh),
-                    (rectPx.right + padX).coerceIn(0f, vw),
-                    (rectPx.bottom + padY).coerceIn(0f, vh)
+                val boxRect = BlurRenderer.computeShieldFaceAndHairBox(
+                    faceRect = rectPx,
+                    maxWidth = vw,
+                    maxHeight = vh,
+                    isMergedGroup = group.isMergedGroup
                 )
-                val featherPx = (min(boxRect.width(), boxRect.height()) * 0.14f).coerceIn(6f, 34f)
-                val corner = (min(boxRect.width(), boxRect.height()) * 0.26f).coerceIn(12f, 44f)
+                val featherPx = (min(boxRect.width(), boxRect.height()) * 0.15f).coerceIn(6f, 38f)
+                val corner = (min(boxRect.width(), boxRect.height()) * 0.20f).coerceIn(12f, 44f)
                 boxPaint.color = Color.argb(226, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
                 runCatching { boxPaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
                 if (abs(tilt) >= 1.5f && !group.isMergedGroup) {

@@ -102,8 +102,25 @@ fun interpolateVideoMasks(
             ?: BlurRenderer.computeUniformBrownGrayColor(null, 0, 0, 0, 0)
         if (ng != null) {
             consumed.add(ng.groupId)
-            val cx = pg.bounds.centerX() + (ng.bounds.centerX() - pg.bounds.centerX()) * t
-            val cy = pg.bounds.centerY() + (ng.bounds.centerY() - pg.bounds.centerY()) * t
+            val spanSec = span / 1000f
+            val h00 = (2f * t * t * t) - (3f * t * t) + 1f
+            val h10 = (t * t * t) - (2f * t * t) + t
+            val h01 = (-2f * t * t * t) + (3f * t * t)
+            val h11 = (t * t * t) - (t * t)
+            val hasVel = abs(pg.velocityX) > 1e-4f || abs(ng.velocityX) > 1e-4f ||
+                abs(pg.velocityY) > 1e-4f || abs(ng.velocityY) > 1e-4f
+            val cx = if (hasVel) {
+                (h00 * pg.bounds.centerX() + h10 * spanSec * pg.velocityX * 0.55f +
+                    h01 * ng.bounds.centerX() + h11 * spanSec * ng.velocityX * 0.55f).coerceIn(0f, 1f)
+            } else {
+                pg.bounds.centerX() + (ng.bounds.centerX() - pg.bounds.centerX()) * t
+            }
+            val cy = if (hasVel) {
+                (h00 * pg.bounds.centerY() + h10 * spanSec * pg.velocityY * 0.55f +
+                    h01 * ng.bounds.centerY() + h11 * spanSec * ng.velocityY * 0.55f).coerceIn(0f, 1f)
+            } else {
+                pg.bounds.centerY() + (ng.bounds.centerY() - pg.bounds.centerY()) * t
+            }
             val w = (pg.bounds.width() + (ng.bounds.width() - pg.bounds.width()) * t).coerceIn(0.004f, 1f)
             val h = (pg.bounds.height() + (ng.bounds.height() - pg.bounds.height()) * t).coerceIn(0.004f, 1f)
             val rect = RectF(

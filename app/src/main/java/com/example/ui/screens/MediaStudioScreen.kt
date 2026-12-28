@@ -35,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -442,6 +443,19 @@ fun MediaStudioPanel(
             }
         }
 
+        if (state.isExportingVideo) {
+            LinearProgressIndicator(
+                progress = { (state.videoExportProgress / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50.dp))
+                    .testTag("studio_video_export_progress"),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        }
+
         state.message?.let { msg ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -591,13 +605,14 @@ fun MediaStudioPanel(
             )
         }
 
-        if (state.blurredBitmap != null) {
+        if (state.blurredBitmap != null || state.videoUri != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedButton(
                     onClick = onSave,
+                    enabled = !state.isExportingVideo,
                     shape = RoundedCornerShape(50.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
@@ -608,7 +623,7 @@ fun MediaStudioPanel(
                     Icon(Icons.Outlined.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (state.videoUri != null) "حفظ الفيديو" else stringResource(R.string.save_result_btn),
+                        text = if (state.videoUri != null) "حفظ MP4 كامل" else stringResource(R.string.save_result_btn),
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -616,6 +631,7 @@ fun MediaStudioPanel(
                 }
                 OutlinedButton(
                     onClick = { onShare(context) },
+                    enabled = !state.isExportingVideo,
                     shape = RoundedCornerShape(50.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier
@@ -626,7 +642,7 @@ fun MediaStudioPanel(
                     Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = stringResource(R.string.share_result_btn),
+                        text = if (state.videoUri != null) "مشاركة MP4" else stringResource(R.string.share_result_btn),
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

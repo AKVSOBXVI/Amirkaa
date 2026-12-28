@@ -130,8 +130,14 @@ class SingleLayerBlurCoordinator(
                     isStaticFrozen = true
                 } else {
                     val dtSec = ((nowMs - lastGoodTimestampMs).coerceIn(SYNC_INTERVAL_MS, 500L)) / 1000f
-                    val rawVx = (dx / dtSec).coerceIn(-3.0f, 3.0f)
-                    val rawVy = (dy / dtSec).coerceIn(-3.0f, 3.0f)
+                    // 1) Kalman alpha-beta PREDICTION step along constant-velocity model before correction.
+                    val predCx = (lastBounds.centerX() + velocityX * dtSec).coerceIn(0f, 1f)
+                    val predCy = (lastBounds.centerY() + velocityY * dtSec).coerceIn(0f, 1f)
+                    val predW = (lastBounds.width() + velocityW * dtSec).coerceIn(0.004f, 1.0f)
+                    val predH = (lastBounds.height() + velocityH * dtSec).coerceIn(0.004f, 1.0f)
+
+                    val rawVx = (dx / dtSec).coerceIn(-3.5f, 3.5f)
+                    val rawVy = (dy / dtSec).coerceIn(-3.5f, 3.5f)
                     val rawVw = (dw / dtSec).coerceIn(-2.0f, 2.0f)
                     val rawVh = (dh / dtSec).coerceIn(-2.0f, 2.0f)
 
@@ -140,12 +146,11 @@ class SingleLayerBlurCoordinator(
                     val reversedW = velocityW * rawVw < 0f
                     val reversedH = velocityH * rawVh < 0f
 
-                    // Immediately flip velocity on back-and-forth reversals to eliminate overshoot lag.
-                    velocityX = if (reversedX) rawVx else velocityX * 0.40f + rawVx * 0.60f
-                    velocityY = if (reversedY) rawVy else velocityY * 0.40f + rawVy * 0.60f
-                    velocityW = if (reversedW) rawVw else velocityW * 0.40f + rawVw * 0.60f
-                    velocityH = if (reversedH) rawVh else velocityH * 0.40f + rawVh * 0.60f
-                    isStaticFrozen = false
+                    // Innovation residuals relative to the Kalman predicted state (eliminates lag on steady lateral pans).
+                    val resX = incoming.centerX() - predCx
+                    val resY = incoming.centerY() - predCy
+                    val resW = incoming.width() - predW
+                    val resH = incoming.height() - predH
 
                     val speedNorm = hypot(rawVx.toDouble(), rawVy.toDouble()).toFloat() +
                         0.5f * hypot(rawVw.toDouble(), rawVh.toDouble()).toFloat()
@@ -155,19 +160,35 @@ class SingleLayerBlurCoordinator(
                         speedNormPerSec = speedNorm,
                         isReversal = isReversal
                     )
+                    val beta = resolveKalmanBeta(speedNormPerSec = speedNorm, isReversal = isReversal)
 
-                    // Smooth in center-size space so approaching/receding zoom stays centered on the face.
-                    val newCx = lastBounds.centerX() + dx * alpha
-                    val newCy = lastBounds.centerY() + dy * alpha
-                    val newW = (lastBounds.width() + dw * alpha).coerceIn(0.004f, 1.0f)
-                    val newH = (lastBounds.height() + dh * alpha).coerceIn(0.004f, 1.0f)
+                    // 2) Kalman alpha-beta UPDATE step (snap cleanly on reversal so there is zero overshoot).
+                    val newCx = if (reversedX) {
+                        incoming.centerX()
+                    } else {
+                        (predCx + resX * alpha).coerceIn(0f, 1f)
+                    }
+                    val newCy = if (reversedY) {
+                        incoming.centerY()
+                    } else {
+                        (predCy + resY * alpha).coerceIn(0f, 1f)
+                    }
+                    val newW = (if (reversedW) incoming.width() else predW + resW * alpha).coerceIn(0.004f, 1.0f)
+                    val newH = (if (reversedH) incoming.height() else predH + resH * alpha).coerceIn(0.004f, 1.0f)
+
+                    velocityX = if (reversedX) rawVx else (velocityX + (beta * resX / dtSec)).coerceIn(-3.5f, 3.5f)
+                    velocityY = if (reversedY) rawVy else (velocityY + (beta * resY / dtSec)).coerceIn(-3.5f, 3.5f)
+                    velocityW = if (reversedW) rawVw else (velocityW + (beta * resW / dtSec)).coerceIn(-2.0f, 2.0f)
+                    velocityH = if (reversedH) rawVh else (velocityH + (beta * resH / dtSec)).coerceIn(-2.0f, 2.0f)
+                    isStaticFrozen = false
+
                     val l = (newCx - newW * 0.5f).coerceIn(0f, 1f)
                     val t = (newCy - newH * 0.5f).coerceIn(0f, 1f)
                     val r = (newCx + newW * 0.5f).coerceIn(l, 1f)
                     val b = (newCy + newH * 0.5f).coerceIn(t, 1f)
                     lastBounds.set(l, t, r, b)
 
-                    val rollAlpha = if (abs(dRoll) >= 8f) 0.92f else alpha
+                    val rollAlpha = if (abs(dRoll) >= 8f) 0.94f else alpha
                     lastRollDeg = (lastRollDeg + dRoll * rollAlpha).coerceIn(-45f, 45f)
                     lastYawDeg = (lastYawDeg + (safeYaw - lastYawDeg) * rollAlpha).coerceIn(-60f, 60f)
 
@@ -315,6 +336,21 @@ class SingleLayerBlurCoordinator(
             val highAlpha = max(clampedBase, 0.94f)
             val t = ((speedNormPerSec - 0.12f) / 1.10f).coerceIn(0f, 1f)
             return (lowAlpha + (highAlpha - lowAlpha) * t).coerceIn(0.10f, 1.0f)
+        }
+
+        /**
+         * Adaptive Kalman alpha-beta velocity gain:
+         * - Slow/near-static motion -> damped beta (0.28) to suppress detection noise.
+         * - Rapid lateral sweep -> responsive beta (0.62) so predicted position hugs the face tightly.
+         * - Direction reversal -> handled directly by snapping velocity to raw measured velocity.
+         */
+        fun resolveKalmanBeta(
+            speedNormPerSec: Float,
+            isReversal: Boolean
+        ): Float {
+            if (isReversal) return 1.0f
+            val t = ((speedNormPerSec - 0.10f) / 1.00f).coerceIn(0f, 1f)
+            return (0.28f + (0.62f - 0.28f) * t).coerceIn(0.20f, 0.85f)
         }
 
         /**
