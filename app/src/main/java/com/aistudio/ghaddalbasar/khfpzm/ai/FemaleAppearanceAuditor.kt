@@ -25,7 +25,7 @@ data class FemaleReferenceProfile(
     val shoulderToHipMaxRatio: Float = 1.08f,
     val waistToHipMaxRatio: Float = 0.80f,
     val longHairMinScore: Float = 0.45f,
-    val femaleVoiceMinScore: Float = 0.55f,
+    val femaleVoiceMinScore: Float = 0.50f,
     val maxFacialHairScore: Float = 0.08f,
     val matchThreshold: Float = 0.50f
 )
@@ -53,8 +53,8 @@ object FemaleAppearanceAuditor {
 
     val REFERENCE_PROFILE = FemaleReferenceProfile()
 
-    private const val MAX_CUE_BOOST = 0.30f
-    private const val MAX_VOICE_BOOST = 0.14f
+    private const val MAX_CUE_BOOST = 0.36f
+    private const val MAX_VOICE_BOOST = 0.16f
     private const val DENSE_HAIR_PENALTY_WEIGHT = 0.45f
     private const val MAX_DENSE_HAIR_PENALTY = 0.40f
 
@@ -67,23 +67,43 @@ object FemaleAppearanceAuditor {
         thresholdOverride: Float = REFERENCE_PROFILE.matchThreshold,
         weightScale: Float = 1.0f
     ): FemaleAuditResult {
+        val hair = facialHairScore.coerceIn(0f, 1f)
+        // Fast early-exit path: reject immediately when beard/mustache exceeds strict 0.08f limit.
+        if (hair > REFERENCE_PROFILE.maxFacialHairScore) {
+            val hairPenalty = (hair * DENSE_HAIR_PENALTY_WEIGHT).coerceIn(0.10f, MAX_DENSE_HAIR_PENALTY)
+            val baseProb = if (modelFemaleProbability != null && modelFemaleProbability.isFinite()) {
+                modelFemaleProbability.coerceIn(0f, 1f)
+            } else {
+                0.50f
+            }
+            return FemaleAuditResult(
+                isMatch = false,
+                femaleScore = (baseProb - hairPenalty).coerceIn(0f, 1f),
+                referenceCueScore = 0f,
+                matchedCueCount = 0,
+                matchedCues = emptyList(),
+                hasDenseFacialHair = true,
+                profileName = REFERENCE_PROFILE.name,
+                decisionReason = "female_audit_rejected_facial_hair_gt_0_08",
+                femaleVoiceApplied = false
+            )
+        }
+
         val effectiveThreshold = thresholdOverride.takeIf { it.isFinite() }?.coerceIn(0.25f, 0.85f)
             ?: REFERENCE_PROFILE.matchThreshold
         val effectiveWeight = weightScale.takeIf { it.isFinite() }?.coerceIn(0.5f, 1.5f) ?: 1.0f
-        val hair = facialHairScore.coerceIn(0f, 1f)
-        val exceedsCleanFaceLimit = hair > REFERENCE_PROFILE.maxFacialHairScore
         val matched = ArrayList<String>(9)
         var cueBoost = 0f
 
         val jaw = cues.jawToFaceWidthRatio
         if (jaw != null && jaw <= REFERENCE_PROFILE.jawMaxWidthRatio) {
             matched.add("soft_narrow_jaw")
-            cueBoost += 0.055f
+            cueBoost += 0.075f
         }
         val chin = cues.chinSharpnessRatio
         if (chin != null && chin <= REFERENCE_PROFILE.chinMaxSharpnessRatio) {
             matched.add("delicate_chin")
-            cueBoost += 0.045f
+            cueBoost += 0.060f
         }
 
         val browSpacing = cues.browToEyeSpacingRatio
@@ -95,19 +115,19 @@ object FemaleAppearanceAuditor {
         val softForehead = browRidge == null || browRidge <= REFERENCE_PROFILE.browRidgeMaxProminence
         if (elevatedOrArchedBrow && softForehead) {
             matched.add("elevated_arched_brow")
-            cueBoost += 0.065f
+            cueBoost += 0.085f
         }
 
         val cheeks = cues.cheekFullnessRatio
         if (cheeks != null && cheeks >= REFERENCE_PROFILE.cheekMinFullnessRatio) {
             matched.add("full_upper_cheeks")
-            cueBoost += 0.045f
+            cueBoost += 0.060f
         }
 
         val nose = cues.noseToFaceRatio
         if (nose != null && nose <= REFERENCE_PROFILE.noseMaxFaceRatio) {
             matched.add("compact_nose")
-            cueBoost += 0.030f
+            cueBoost += 0.040f
         }
 
         val hasLongHair = cues.hasLongHair ||
@@ -115,7 +135,7 @@ object FemaleAppearanceAuditor {
             (cues.longHairScore != null && cues.longHairScore >= REFERENCE_PROFILE.longHairMinScore)
         if (hasLongHair) {
             matched.add("long_hair")
-            cueBoost += 0.055f
+            cueBoost += 0.070f
         }
 
         val shr = cues.shoulderToHipRatio
@@ -124,7 +144,7 @@ object FemaleAppearanceAuditor {
             (wth != null && wth <= REFERENCE_PROFILE.waistToHipMaxRatio)
         ) {
             matched.add("female_body_ratio")
-            cueBoost += 0.045f
+            cueBoost += 0.060f
         }
 
         // Female-only voice cue integration (works across both close and far distances; never leaks to male auditor).
@@ -141,21 +161,17 @@ object FemaleAppearanceAuditor {
 
         val clampedBoost = ((cueBoost.coerceAtMost(MAX_CUE_BOOST) + voiceBoost) * effectiveWeight)
             .coerceAtMost(MAX_CUE_BOOST + MAX_VOICE_BOOST)
-        val hairPenalty = if (exceedsCleanFaceLimit) {
-            (hair * DENSE_HAIR_PENALTY_WEIGHT).coerceIn(0.10f, MAX_DENSE_HAIR_PENALTY)
-        } else {
-            0f
-        }
 
         val baseProb = if (modelFemaleProbability != null && modelFemaleProbability.isFinite()) {
             modelFemaleProbability.coerceIn(0f, 1f)
         } else {
             0.50f
         }
-        val finalScore = (baseProb + clampedBoost - hairPenalty).coerceIn(0f, 1f)
+        val finalScore = (baseProb + clampedBoost).coerceIn(0f, 1f)
 
-        // Mandatory rule: facialHairScore MUST be <= 0.08f, AND strictly above effectiveThreshold (never blur neutral ties).
-        val isMatch = !exceedsCleanFaceLimit && when {
+        // Mandatory rule: facialHairScore <= 0.08f (already enforced above) AND strictly above effectiveThreshold.
+        // Zero-cue neutral 0.50 ties never match.
+        val isMatch = when {
             modelFemaleProbability != null && modelFemaleProbability.isFinite() ->
                 finalScore > effectiveThreshold
             else ->
@@ -163,7 +179,6 @@ object FemaleAppearanceAuditor {
         }
 
         val reason = when {
-            exceedsCleanFaceLimit -> "female_audit_rejected_facial_hair_gt_0_08"
             isMatch && matched.isNotEmpty() -> "female_reference_match:${matched.joinToString("+")}"
             isMatch -> "female_model_match"
             else -> "female_audit_no_match"
@@ -175,7 +190,7 @@ object FemaleAppearanceAuditor {
             referenceCueScore = clampedBoost,
             matchedCueCount = matched.size,
             matchedCues = matched,
-            hasDenseFacialHair = exceedsCleanFaceLimit,
+            hasDenseFacialHair = false,
             profileName = REFERENCE_PROFILE.name,
             decisionReason = reason,
             femaleVoiceApplied = voiceApplied

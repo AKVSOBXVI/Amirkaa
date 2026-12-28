@@ -133,7 +133,7 @@ data class AppSettings(
     val audioSensitivity: AudioSensitivity = AudioSensitivity.MEDIUM,
     val audioActionMode: AudioActionMode = AudioActionMode.ALERT_ONLY,
     val audioVibrateOnAlert: Boolean = true,
-    val femaleAuditThreshold: Float = 0.50f,
+    val femaleAuditThreshold: Float = 0.46f,
     val maleAuditThreshold: Float = 0.50f
 )
 

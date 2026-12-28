@@ -389,9 +389,9 @@ fun MediaStudioPanel(
                         )
                         Text(
                             text = if (mediaTabIndex == 0) {
-                                "اختر صورة أو التقطها بالكاميرا للتمويه والحفظ المحلي"
+                                "اختر صورة أو التقطها بالكاميرا للتمويه والقص والحفظ المحلي"
                             } else {
-                                "اختر فيديو لاستخراج إطار مموّه وحفظه محلياً على جهازك"
+                                "سجّل فيديو كاملاً متواصلاً أو اختر مقطعاً محفوظاً لتتبعه وحفظه مموّهاً بالكامل"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -588,7 +588,7 @@ fun MediaStudioPanel(
                     Icon(Icons.Outlined.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = stringResource(R.string.save_result_btn),
+                        text = if (state.videoUri != null) "حفظ الفيديو" else stringResource(R.string.save_result_btn),
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

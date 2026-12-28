@@ -347,4 +347,35 @@ class SmartLockAndAudioGuardTest {
         assertEquals(0.25f, g2.bounds.top, 0.005f)
         assertEquals(-3f, g2.rollAngleDeg, 0.2f)
     }
+
+    @Test
+    fun `female auditor fast-rejects facial hair and zero-lag vanish defaults stay tight`() {
+        val cues = FacialStructureCues(
+            faceAspectRatio = 1.24f,
+            jawToFaceWidthRatio = 0.74f,
+            chinSharpnessRatio = 0.35f,
+            browToEyeSpacingRatio = 0.11f,
+            landmarksAvailable = true,
+            hasLongHair = true
+        )
+        val rejected = FemaleAppearanceAuditor.audit(
+            cues = cues,
+            facialHairScore = 0.12f,
+            modelFemaleProbability = 0.99f,
+            femaleVoiceScore = 0.99f
+        )
+        assertFalse(rejected.isMatch)
+        assertTrue(rejected.hasDenseFacialHair)
+        assertEquals(0, rejected.matchedCueCount)
+        assertFalse(rejected.femaleVoiceApplied)
+
+        val matched = FemaleAppearanceAuditor.audit(
+            cues = cues,
+            facialHairScore = 0.0f,
+            modelFemaleProbability = 0.42f
+        )
+        assertTrue("Tightened female cue weights must confirm clean multi-cue female face promptly", matched.isMatch)
+        assertTrue(SmartLockTracker.DEFAULT_MAX_MISS_FRAMES <= 4)
+        assertTrue(com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator.DEFAULT_HOLD_TIMEOUT_MS <= 150L)
+    }
 }

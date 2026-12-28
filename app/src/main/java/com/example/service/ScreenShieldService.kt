@@ -949,6 +949,6 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
     }
 
     companion object {
-        private const val OVERLAY_TTL_MS = 1_200L
+        private const val OVERLAY_TTL_MS = 380L
     }
 }

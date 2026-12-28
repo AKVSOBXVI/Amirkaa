@@ -51,7 +51,7 @@ class SettingsRepository(private val context: Context) {
             audioActionMode = prefs[KEY_AUDIO_ACTION_MODE]?.let { runCatching { AudioActionMode.valueOf(it) }.getOrNull() }
                 ?: AudioActionMode.ALERT_ONLY,
             audioVibrateOnAlert = prefs[KEY_AUDIO_VIBRATE] ?: true,
-            femaleAuditThreshold = (prefs[KEY_FEMALE_AUDIT_THRESHOLD] ?: 0.50f).coerceIn(0.35f, 0.75f),
+            femaleAuditThreshold = (prefs[KEY_FEMALE_AUDIT_THRESHOLD] ?: 0.46f).coerceIn(0.35f, 0.75f),
             maleAuditThreshold = (prefs[KEY_MALE_AUDIT_THRESHOLD] ?: 0.50f).coerceIn(0.35f, 0.75f)
         )
     }

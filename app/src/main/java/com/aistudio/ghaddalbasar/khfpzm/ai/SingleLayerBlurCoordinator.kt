@@ -281,7 +281,7 @@ class SingleLayerBlurCoordinator(
         const val TARGET_SYNC_HZ = 100
         const val SYNC_INTERVAL_MS = 10L
         const val SYNC_INTERVAL_NANOS = 10_000_000L
-        const val DEFAULT_HOLD_TIMEOUT_MS = 220L
+        const val DEFAULT_HOLD_TIMEOUT_MS = 140L
         const val DEFAULT_ROLL_DEADZONE_DEG = 1.6f
         const val DEFAULT_MAX_PREDICT_SCALE_DELTA = 0.08f
 

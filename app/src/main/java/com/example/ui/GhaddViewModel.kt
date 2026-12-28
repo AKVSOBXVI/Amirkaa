@@ -22,6 +22,7 @@ import com.aistudio.ghaddalbasar.khfpzm.ai.SmartLockState
 import com.example.ai.BlurRenderer
 import com.example.ai.PersonDetectorEngine
 import com.example.data.SettingsRepository
+import com.example.media.BlurredVideoExporter
 import com.example.domain.model.AppSettings
 import com.example.domain.model.AudioActionMode
 import com.example.domain.model.AudioGuardStatus
@@ -413,8 +414,8 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     retriever.setDataSource(context, uri)
                     val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                    val maxSamples = 18
-                    val stepMs = if (durationMs > 0L) (durationMs / (maxSamples - 1).coerceAtLeast(1)).coerceAtLeast(250L) else 350L
+                    val maxSamples = 36
+                    val stepMs = if (durationMs > 0L) (durationMs / (maxSamples - 1).coerceAtLeast(1)).coerceAtLeast(120L) else 200L
                     val sampleTimes = if (durationMs > 0L) {
                         (0 until maxSamples).map { i -> min(durationMs, i * stepMs) }.distinct()
                     } else {
@@ -588,7 +589,44 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveBlurredToGallery() {
-        val bmp = _studioState.value.blurredBitmap ?: return
+        val state = _studioState.value
+        val activeVideoUri = state.videoUri
+        if (activeVideoUri != null) {
+            val activeSettings = settings.value
+            val timeline = state.videoTimeline
+            viewModelScope.launch {
+                _studioState.value = _studioState.value.copy(
+                    isProcessing = true,
+                    message = "جارٍ تصدير وحفظ الفيديو المموّه (0%)..."
+                )
+                val saved = withContext(Dispatchers.IO) {
+                    BlurredVideoExporter.exportAndSaveToGallery(
+                        context = getApplication(),
+                        sourceUri = activeVideoUri,
+                        timeline = timeline,
+                        blurStyle = activeSettings.blurStyle,
+                        intensity = if (state.hasOverride) 1.0f else activeSettings.blurIntensity,
+                        grayscale = activeSettings.grayscaleBlur,
+                        onProgress = { pct ->
+                            _studioState.value = _studioState.value.copy(
+                                message = "جارٍ تصدير وحفظ الفيديو المموّه ($pct%)..."
+                            )
+                        }
+                    )
+                }
+                _studioState.value = _studioState.value.copy(
+                    isProcessing = false,
+                    message = if (saved) {
+                        "تم حفظ الفيديو المموّه كاملاً في المعرض (Movies/GhaddAlBasar)"
+                    } else {
+                        "تعذر تصدير الفيديو المموّه على هذا الجهاز"
+                    }
+                )
+            }
+            return
+        }
+
+        val bmp = state.blurredBitmap ?: return
         viewModelScope.launch {
             val saved = withContext(Dispatchers.IO) {
                 runCatching {
