@@ -53,6 +53,7 @@ import com.example.domain.model.ScreenShieldStatus
 import com.example.domain.model.AudioGuardStatus
 import com.example.service.AudioGuardService
 import com.example.service.ScreenShieldService
+import com.example.ui.PhotoCropPreset
 import com.example.ui.StudioUiState
 import com.example.ui.components.ActiveShieldStatusIndicator
 import com.example.ui.components.GhaddSegmentedTabs
@@ -70,6 +71,8 @@ fun HomeScreen(
     onPickPhotoUri: (Uri) -> Unit,
     onPickVideoUri: (Uri) -> Unit,
     onCreateCameraUri: (Context) -> Uri?,
+    onCreateVideoUri: (Context) -> Uri? = { null },
+    onCropPreset: (PhotoCropPreset) -> Unit = {},
     onNotifyMessage: (String) -> Unit,
     onFilterChange: (PersonFilter) -> Unit,
     onToggleSmartLockAt: (Float, Float) -> Unit = { _, _ -> },
@@ -221,6 +224,8 @@ fun HomeScreen(
                     onPickPhotoUri = onPickPhotoUri,
                     onPickVideoUri = onPickVideoUri,
                     onCreateCameraUri = onCreateCameraUri,
+                    onCreateVideoUri = onCreateVideoUri,
+                    onCropPreset = onCropPreset,
                     onNotifyMessage = onNotifyMessage,
                     onFilterChange = onFilterChange,
                     onToggleSmartLockAt = onToggleSmartLockAt,

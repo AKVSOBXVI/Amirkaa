@@ -175,13 +175,14 @@ object BlurRenderer {
                     y += stepY
                 }
                 if (count > 0) {
-                    // Gently clamp sample mean so dark shadows or bright highlights stay in calm brownish-gray band.
-                    val meanR = (sumR / count).coerceIn(98f, 146f)
-                    val meanG = (sumG / count).coerceIn(90f, 134f)
-                    val meanB = (sumB / count).coerceIn(82f, 126f)
-                    rOut = BASE_HAZE_R * 0.82f + meanR * 0.18f
-                    gOut = BASE_HAZE_G * 0.82f + meanG * 0.18f
-                    bOut = BASE_HAZE_B * 0.82f + meanB * 0.18f
+                    // Gently harmonize warm earthy brownish-gray tone with the scene's clamped mean so both
+                    // Shield Mode and Media Mode blend naturally without flat solid plastic fills.
+                    val meanR = (sumR / count).coerceIn(92f, 162f)
+                    val meanG = (sumG / count).coerceIn(84f, 148f)
+                    val meanB = (sumB / count).coerceIn(76f, 138f)
+                    rOut = BASE_HAZE_R * 0.68f + meanR * 0.32f
+                    gOut = BASE_HAZE_G * 0.68f + meanG * 0.32f
+                    bOut = BASE_HAZE_B * 0.68f + meanB * 0.32f
                 }
             }
         }
@@ -363,7 +364,7 @@ object BlurRenderer {
             c.drawBitmap(copy, 0f, 0f, paint)
             if (!copy.isRecycled) copy.recycle()
         }
-        val veilAlpha = (42 + (intensity.coerceIn(0.25f, 1.0f) * 34)).roundToInt().coerceIn(40, 82)
+        val veilAlpha = (92 + (intensity.coerceIn(0.25f, 1.0f) * 56)).roundToInt().coerceIn(88, 152)
         c.drawColor(Color.argb(veilAlpha, Color.red(veilColor), Color.green(veilColor), Color.blue(veilColor)))
         return blurred
     }
@@ -495,10 +496,10 @@ object BlurRenderer {
 
         val alphaBmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
         val ac = Canvas(alphaBmp)
-        val featherPx = (min(safeW, safeH) * 0.10f).coerceIn(4f, 30f)
-        val inset = featherPx * 0.85f
+        val featherPx = (min(safeW, safeH) * 0.14f).coerceIn(6f, 38f)
+        val inset = featherPx * 0.90f
         val innerRect = RectF(inset, inset, safeW - inset, safeH - inset)
-        val corner = (min(innerRect.width(), innerRect.height()) * 0.20f).coerceIn(8f, 38f)
+        val corner = (min(innerRect.width(), innerRect.height()) * 0.22f).coerceIn(8f, 40f)
         val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             setStyle(Paint.Style.FILL)
@@ -710,8 +711,8 @@ object BlurRenderer {
             isMergedGroup = isMergedGroup
         ) ?: return null
 
-        val featherPx = (min(safeW, safeH) * 0.10f).coerceIn(4f, 30f)
-        val inset = featherPx * 0.85f
+        val featherPx = (min(safeW, safeH) * 0.14f).coerceIn(6f, 38f)
+        val inset = featherPx * 0.90f
         canvas.drawBitmap(
             masked,
             Rect(0, 0, safeW, safeH),
@@ -743,7 +744,7 @@ object BlurRenderer {
             drawUniformHazyOval(canvas, clampOval, rollAngleDeg, rgbColor)
             return
         }
-        val featherPx = (min(clampOval.width(), clampOval.height()) * 0.11f).coerceIn(4f, 26f)
+        val featherPx = (min(clampOval.width(), clampOval.height()) * 0.13f).coerceIn(5f, 30f)
         val path = Path()
         buildSmoothClosedContourPath(
             points = pxPoints,

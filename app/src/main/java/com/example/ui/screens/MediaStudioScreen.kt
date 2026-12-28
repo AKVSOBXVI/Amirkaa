@@ -64,11 +64,13 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.domain.model.AppSettings
 import com.example.domain.model.PersonFilter
+import com.example.ui.PhotoCropPreset
 import com.example.ui.StudioUiState
 import com.example.ui.components.ChipWrapRow
 import com.example.ui.components.EmeraldChoiceChip
 import com.example.ui.components.GhaddScreenHeader
 import com.example.ui.components.GhaddSegmentedTabs
+import com.example.ui.components.VideoMaskPreviewPlayer
 
 @Composable
 fun MediaStudioScreen(
@@ -77,6 +79,8 @@ fun MediaStudioScreen(
     onPickPhotoUri: (Uri) -> Unit,
     onPickVideoUri: (Uri) -> Unit = onPickPhotoUri,
     onCreateCameraUri: (Context) -> Uri? = { null },
+    onCreateVideoUri: (Context) -> Uri? = { null },
+    onCropPreset: (PhotoCropPreset) -> Unit = {},
     onNotifyMessage: (String) -> Unit = {},
     onFilterChange: (PersonFilter) -> Unit,
     onToggleSmartLockAt: (Float, Float) -> Unit = { _, _ -> },
@@ -101,6 +105,8 @@ fun MediaStudioScreen(
             onPickPhotoUri = onPickPhotoUri,
             onPickVideoUri = onPickVideoUri,
             onCreateCameraUri = onCreateCameraUri,
+            onCreateVideoUri = onCreateVideoUri,
+            onCropPreset = onCropPreset,
             onNotifyMessage = onNotifyMessage,
             onFilterChange = onFilterChange,
             onToggleSmartLockAt = onToggleSmartLockAt,
@@ -118,6 +124,8 @@ fun MediaStudioPanel(
     onPickPhotoUri: (Uri) -> Unit,
     onPickVideoUri: (Uri) -> Unit,
     onCreateCameraUri: (Context) -> Uri?,
+    onCreateVideoUri: (Context) -> Uri? = { null },
+    onCropPreset: (PhotoCropPreset) -> Unit = {},
     onNotifyMessage: (String) -> Unit,
     onFilterChange: (PersonFilter) -> Unit,
     onToggleSmartLockAt: (Float, Float) -> Unit = { _, _ -> },
@@ -156,23 +164,48 @@ fun MediaStudioPanel(
         }
     }
 
+    var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCaptureMode by remember { mutableStateOf(0) } // 0 = photo, 1 = video
+
+    val videoCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo()
+    ) { success ->
+        val uri = pendingVideoUri
+        if (success && uri != null) {
+            onPickVideoUri(uri)
+        } else if (!success) {
+            onNotifyMessage("تم إلغاء تصوير الفيديو")
+        }
+    }
+
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            val uri = onCreateCameraUri(context)
-            if (uri != null) {
-                pendingCaptureUri = uri
-                cameraCaptureLauncher.launch(uri)
+            if (pendingCaptureMode == 1) {
+                val uri = onCreateVideoUri(context)
+                if (uri != null) {
+                    pendingVideoUri = uri
+                    videoCaptureLauncher.launch(uri)
+                } else {
+                    onNotifyMessage("تعذر تجهيز ملف حفظ الفيديو")
+                }
             } else {
-                onNotifyMessage("تعذر تجهيز ملف حفظ الصورة الملتقطة")
+                val uri = onCreateCameraUri(context)
+                if (uri != null) {
+                    pendingCaptureUri = uri
+                    cameraCaptureLauncher.launch(uri)
+                } else {
+                    onNotifyMessage("تعذر تجهيز ملف حفظ الصورة الملتقطة")
+                }
             }
         } else {
-            onNotifyMessage("يرجى منح إذن الكاميرا لاستخدام ميزة التقاط صور")
+            onNotifyMessage("يرجى منح إذن الكاميرا لاستخدام ميزة التصوير")
         }
     }
 
     fun launchCameraCapture() {
+        pendingCaptureMode = 0
         val granted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CAMERA
@@ -184,6 +217,25 @@ fun MediaStudioPanel(
                 cameraCaptureLauncher.launch(uri)
             } else {
                 onNotifyMessage("تعذر تجهيز ملف حفظ الصورة الملتقطة")
+            }
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun launchVideoCapture() {
+        pendingCaptureMode = 1
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            val uri = onCreateVideoUri(context)
+            if (uri != null) {
+                pendingVideoUri = uri
+                videoCaptureLauncher.launch(uri)
+            } else {
+                onNotifyMessage("تعذر تجهيز ملف حفظ الفيديو")
             }
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -263,12 +315,20 @@ fun MediaStudioPanel(
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val activeVideoUri = state.videoUri
                 val activeBitmap = if (showingOriginal) {
                     state.originalBitmap
                 } else {
                     state.blurredBitmap ?: state.originalBitmap
                 }
-                if (activeBitmap != null) {
+                if (activeVideoUri != null && !showingOriginal) {
+                    VideoMaskPreviewPlayer(
+                        videoUri = activeVideoUri,
+                        timeline = state.videoTimeline,
+                        isAnalyzing = state.isAnalyzingVideo,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (activeBitmap != null) {
                     Image(
                         bitmap = activeBitmap.asImageBitmap(),
                         contentDescription = stringResource(R.string.studio_title),
@@ -378,6 +438,23 @@ fun MediaStudioPanel(
             }
         }
 
+        if (state.videoUri == null && state.originalBitmap != null) {
+            ChipWrapRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalSpacing = 8.dp,
+                verticalSpacing = 8.dp
+            ) {
+                PhotoCropPreset.entries.forEach { preset ->
+                    EmeraldChoiceChip(
+                        selected = state.cropPreset == preset,
+                        label = preset.labelAr,
+                        onClick = { onCropPreset(preset) },
+                        modifier = Modifier.testTag("studio_crop_${preset.name.lowercase()}")
+                    )
+                }
+            }
+        }
+
         if (mediaTabIndex == 0) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -429,29 +506,54 @@ fun MediaStudioPanel(
                 }
             }
         } else {
-            Button(
-                onClick = {
-                    videoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                    )
-                },
-                shape = RoundedCornerShape(50.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("pick_video_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Outlined.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "اختيار فيديو للتمويه والحفظ",
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
+                Button(
+                    onClick = {
+                        videoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
+                    shape = RoundedCornerShape(50.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("pick_video_button")
+                ) {
+                    Icon(Icons.Outlined.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "اختيار فيديو",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = ::launchVideoCapture,
+                    shape = RoundedCornerShape(50.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("capture_video_button")
+                ) {
+                    Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "تصوير فيديو",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 

@@ -34,6 +34,7 @@ import com.example.domain.model.PowerProfile
 import com.example.domain.model.ScreenShieldStatus
 import com.example.service.AudioGuardService
 import com.example.service.ScreenShieldService
+import com.example.ui.components.VideoTrackedKeyframe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,16 +46,29 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+enum class PhotoCropPreset(val labelAr: String) {
+    ORIGINAL("الأصل"),
+    SQUARE_1_1("قص 1:1"),
+    PORTRAIT_4_5("قص 4:5")
+}
 
 data class StudioUiState(
     val originalBitmap: Bitmap? = null,
+    val uncroppedBitmap: Bitmap? = null,
+    val cropPreset: PhotoCropPreset = PhotoCropPreset.ORIGINAL,
     val blurredBitmap: Bitmap? = null,
     val isProcessing: Boolean = false,
     val detectedCount: Int = 0,
     val hasOverride: Boolean = false,
     val message: String? = null,
     val detectedMasks: List<FocusedBlurMask> = emptyList(),
-    val smartLockedTrackId: Int? = null
+    val smartLockedTrackId: Int? = null,
+    val videoUri: Uri? = null,
+    val videoTimeline: List<VideoTrackedKeyframe> = emptyList(),
+    val isAnalyzingVideo: Boolean = false
 )
 
 class GhaddViewModel(application: Application) : AndroidViewModel(application) {
@@ -72,6 +86,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
     private val _studioState = MutableStateFlow(StudioUiState())
     val studioState: StateFlow<StudioUiState> = _studioState.asStateFlow()
     private var reprocessJob: Job? = null
+    private var videoAnalysisJob: Job? = null
 
     fun setPersonFilter(filter: PersonFilter) {
         viewModelScope.launch {
@@ -278,9 +293,71 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     }.getOrNull()
 
+    fun createVideoCaptureUri(context: Context): Uri? = runCatching {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "ghadd_video_${System.currentTimeMillis()}.mp4")
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }.getOrNull()
+
+    fun cropStudioPhoto(preset: PhotoCropPreset) {
+        val cur = _studioState.value
+        val base = cur.uncroppedBitmap ?: cur.originalBitmap ?: return
+        val cropped = applyCropPreset(base, preset)
+        _studioState.value = cur.copy(
+            uncroppedBitmap = base,
+            cropPreset = preset,
+            originalBitmap = cropped,
+            videoUri = null,
+            videoTimeline = emptyList(),
+            isAnalyzingVideo = false
+        )
+        reprocessJob?.cancel()
+        reprocessJob = viewModelScope.launch {
+            processBitmap(
+                original = cropped,
+                activeSettings = settings.value,
+                incrementStats = false,
+                uncroppedSource = base,
+                cropPreset = preset
+            )
+        }
+    }
+
+    private fun applyCropPreset(source: Bitmap, preset: PhotoCropPreset): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w <= 4 || h <= 4 || preset == PhotoCropPreset.ORIGINAL) return source
+        val targetRatio = when (preset) {
+            PhotoCropPreset.SQUARE_1_1 -> 1f
+            PhotoCropPreset.PORTRAIT_4_5 -> 0.8f
+            PhotoCropPreset.ORIGINAL -> return source
+        }
+        val currentRatio = w.toFloat() / h.toFloat()
+        val cropW: Int
+        val cropH: Int
+        if (currentRatio > targetRatio) {
+            cropH = h
+            cropW = (h * targetRatio).roundToInt().coerceIn(4, w)
+        } else {
+            cropW = w
+            cropH = (w / targetRatio).roundToInt().coerceIn(4, h)
+        }
+        val x = ((w - cropW) / 2).coerceAtLeast(0)
+        val y = ((h - cropH) / 2).coerceAtLeast(0)
+        return runCatching { Bitmap.createBitmap(source, x, y, cropW, cropH) }.getOrDefault(source)
+    }
+
     fun loadAndBlurImage(uri: Uri) {
+        videoAnalysisJob?.cancel()
         viewModelScope.launch {
-            _studioState.value = _studioState.value.copy(isProcessing = true, message = null)
+            _studioState.value = _studioState.value.copy(
+                isProcessing = true,
+                message = null,
+                videoUri = null,
+                videoTimeline = emptyList(),
+                isAnalyzingVideo = false,
+                cropPreset = PhotoCropPreset.ORIGINAL
+            )
             val decoded = withContext(Dispatchers.IO) { decodeBitmap(getApplication(), uri) }
             if (decoded == null) {
                 _studioState.value = _studioState.value.copy(
@@ -289,22 +366,130 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 return@launch
             }
-            processBitmap(decoded, settings.value, incrementStats = true)
+            processBitmap(
+                original = decoded,
+                activeSettings = settings.value,
+                incrementStats = true,
+                uncroppedSource = decoded,
+                cropPreset = PhotoCropPreset.ORIGINAL
+            )
         }
     }
 
     fun loadAndBlurVideoFrame(uri: Uri) {
-        viewModelScope.launch {
-            _studioState.value = _studioState.value.copy(isProcessing = true, message = null)
-            val frame = withContext(Dispatchers.IO) { extractVideoFrame(getApplication(), uri) }
-            if (frame == null) {
+        videoAnalysisJob?.cancel()
+        videoAnalysisJob = viewModelScope.launch {
+            val activeSettings = settings.value
+            _studioState.value = _studioState.value.copy(
+                isProcessing = true,
+                isAnalyzingVideo = true,
+                videoUri = uri,
+                videoTimeline = emptyList(),
+                message = "جارٍ تحليل الفيديو وتفعيل تتبع VSYNC بقناع الوسيط..."
+            )
+            val context = getApplication<Application>()
+            val firstFrame = withContext(Dispatchers.IO) { extractVideoFrame(context, uri, 0L) }
+            if (firstFrame == null) {
                 _studioState.value = _studioState.value.copy(
                     isProcessing = false,
-                    message = "تعذر استخراج إطار من الفيديو المختار"
+                    isAnalyzingVideo = false,
+                    videoUri = null,
+                    message = "تعذر استخراج إطارات من الفيديو المختار"
                 )
                 return@launch
             }
-            processBitmap(frame, settings.value, incrementStats = false, isVideoFrame = true)
+            processBitmap(
+                original = firstFrame,
+                activeSettings = activeSettings,
+                incrementStats = false,
+                isVideoFrame = true,
+                uncroppedSource = firstFrame,
+                videoUri = uri
+            )
+            val collected = ArrayList<VideoTrackedKeyframe>()
+            val analyzed = withContext(Dispatchers.IO) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                    val maxSamples = 18
+                    val stepMs = if (durationMs > 0L) (durationMs / (maxSamples - 1).coerceAtLeast(1)).coerceAtLeast(250L) else 350L
+                    val sampleTimes = if (durationMs > 0L) {
+                        (0 until maxSamples).map { i -> min(durationMs, i * stepMs) }.distinct()
+                    } else {
+                        listOf(0L)
+                    }
+                    detectorEngine.resetTrackingState()
+                    for (tMs in sampleTimes) {
+                        val raw = retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: continue
+                        val scaled = scaleVideoBitmap(raw, 720)
+                        if (scaled !== raw && !raw.isRecycled) raw.recycle()
+                        try {
+                            val result = detectorEngine.detectMasks(
+                                bitmap = scaled,
+                                personFilter = activeSettings.personFilter,
+                                blurTarget = activeSettings.blurTarget,
+                                isStaticFrame = false,
+                                nowMs = tMs,
+                                femaleAuditThreshold = activeSettings.femaleAuditThreshold,
+                                maleAuditThreshold = activeSettings.maleAuditThreshold
+                            )
+                            val groups = MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
+                            val colorMap = HashMap<String, Int>(groups.size)
+                            val bw = scaled.width.toFloat()
+                            val bh = scaled.height.toFloat()
+                            for (g in groups) {
+                                val gl = (g.bounds.left * bw).roundToInt().coerceIn(0, scaled.width - 1)
+                                val gt = (g.bounds.top * bh).roundToInt().coerceIn(0, scaled.height - 1)
+                                val gr = (g.bounds.right * bw).roundToInt().coerceIn(gl + 1, scaled.width)
+                                val gb = (g.bounds.bottom * bh).roundToInt().coerceIn(gt + 1, scaled.height)
+                                colorMap[g.groupId] = BlurRenderer.computeUniformBrownGrayColor(
+                                    source = scaled,
+                                    left = gl,
+                                    top = gt,
+                                    safeW = gr - gl,
+                                    safeH = gb - gt,
+                                    grayscale = activeSettings.grayscaleBlur
+                                )
+                            }
+                            collected.add(
+                                VideoTrackedKeyframe(
+                                    timestampMs = tMs,
+                                    groups = groups,
+                                    colorsByGroupId = colorMap
+                                )
+                            )
+                            if (collected.size == 1 || collected.size % 3 == 0) {
+                                val snapshot = collected.toList()
+                                withContext(Dispatchers.Main) {
+                                    _studioState.value = _studioState.value.copy(
+                                        videoTimeline = snapshot,
+                                        isAnalyzingVideo = true
+                                    )
+                                }
+                            }
+                        } finally {
+                            if (!scaled.isRecycled) scaled.recycle()
+                        }
+                    }
+                    collected.toList()
+                } catch (_: Throwable) {
+                    collected.toList()
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+            _studioState.value = _studioState.value.copy(
+                videoTimeline = analyzed,
+                isAnalyzingVideo = false,
+                message = if (analyzed.isNotEmpty()) {
+                    "تتبع الفيديو جاهز (${analyzed.size} إطار مرجعي) • قناع الوسيط الموحّد متزامن مع VSYNC"
+                } else {
+                    "لم يتم رصد وجوه مطابقة للفلتر في الفيديو"
+                }
+            )
         }
     }
 
@@ -348,7 +533,10 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         original: Bitmap,
         activeSettings: AppSettings,
         incrementStats: Boolean,
-        isVideoFrame: Boolean = false
+        isVideoFrame: Boolean = false,
+        uncroppedSource: Bitmap = _studioState.value.uncroppedBitmap ?: original,
+        cropPreset: PhotoCropPreset = _studioState.value.cropPreset,
+        videoUri: Uri? = _studioState.value.videoUri
     ) {
         _studioState.value = _studioState.value.copy(originalBitmap = original, isProcessing = true, message = null)
         val outcome = withContext(Dispatchers.Default) {
@@ -357,7 +545,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 bitmap = original,
                 personFilter = activeSettings.personFilter,
                 blurTarget = activeSettings.blurTarget,
-                isStaticFrame = true,
+                isStaticFrame = !isVideoFrame,
                 femaleAuditThreshold = activeSettings.femaleAuditThreshold,
                 maleAuditThreshold = activeSettings.maleAuditThreshold
             )
@@ -379,18 +567,23 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
             result.hasOverride -> "تم تطبيق تمويه الجسم الكامل الإجباري (OVERRIDE)"
             result.blurredCount == 0 -> "لم يتم رصد وجوه مطابقة للفلتر المختار"
             lockedId != null -> "تم تطبيق «قفل ذكي» على الوجه المحدد • ${result.blurredCount} هدف"
-            isVideoFrame -> "تم تمويه إطار الفيديو (${result.blurredCount} هدف) • جاهز للحفظ المحلي"
+            isVideoFrame -> "جارٍ تتبع الفيديو (${result.blurredCount} هدف) • قناع الوسيط الموحّد"
             else -> "تم تمويه ${result.blurredCount} هدف • اضغط على وجه لقفل «قفل ذكي»"
         }
-        _studioState.value = StudioUiState(
+        _studioState.value = _studioState.value.copy(
             originalBitmap = original,
+            uncroppedBitmap = uncroppedSource,
+            cropPreset = cropPreset,
             blurredBitmap = blurred,
             isProcessing = false,
             detectedCount = result.blurredCount,
             hasOverride = result.hasOverride,
             message = msg,
             detectedMasks = result.masks,
-            smartLockedTrackId = lockedId
+            smartLockedTrackId = lockedId,
+            videoUri = if (isVideoFrame) videoUri else null,
+            videoTimeline = if (isVideoFrame) _studioState.value.videoTimeline else emptyList(),
+            isAnalyzingVideo = if (isVideoFrame) _studioState.value.isAnalyzingVideo else false
         )
     }
 
@@ -468,23 +661,26 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         processed
     }.getOrNull()
 
-    private fun extractVideoFrame(context: Context, uri: Uri): Bitmap? = runCatching {
+    private fun scaleVideoBitmap(raw: Bitmap, maxDim: Int): Bitmap {
+        return if (maxOf(raw.width, raw.height) > maxDim) {
+            val scale = maxDim.toFloat() / maxOf(raw.width, raw.height).toFloat()
+            Bitmap.createScaledBitmap(
+                raw,
+                (raw.width * scale).toInt().coerceAtLeast(1),
+                (raw.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            raw.copy(Bitmap.Config.ARGB_8888, true)
+        }
+    }
+
+    private fun extractVideoFrame(context: Context, uri: Uri, timeMs: Long = 0L): Bitmap? = runCatching {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, uri)
-            val raw = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
-            val maxDim = 1280
-            val scaled = if (maxOf(raw.width, raw.height) > maxDim) {
-                val scale = maxDim.toFloat() / maxOf(raw.width, raw.height).toFloat()
-                Bitmap.createScaledBitmap(
-                    raw,
-                    (raw.width * scale).toInt().coerceAtLeast(1),
-                    (raw.height * scale).toInt().coerceAtLeast(1),
-                    true
-                )
-            } else {
-                raw.copy(Bitmap.Config.ARGB_8888, true)
-            }
+            val raw = retriever.getFrameAtTime(timeMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+            val scaled = scaleVideoBitmap(raw, 1280)
             if (scaled !== raw && !raw.isRecycled) raw.recycle()
             scaled
         } finally {
@@ -493,6 +689,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
     }.getOrNull()
 
     override fun onCleared() {
+        videoAnalysisJob?.cancel()
         detectorEngine.close()
         super.onCleared()
     }

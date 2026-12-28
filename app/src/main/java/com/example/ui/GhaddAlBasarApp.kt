@@ -179,6 +179,8 @@ fun GhaddAlBasarApp(
                         onPickPhotoUri = viewModel::loadAndBlurImage,
                         onPickVideoUri = viewModel::loadAndBlurVideoFrame,
                         onCreateCameraUri = viewModel::createCameraCaptureUri,
+                        onCreateVideoUri = viewModel::createVideoCaptureUri,
+                        onCropPreset = viewModel::cropStudioPhoto,
                         onNotifyMessage = viewModel::notifyStudioMessage,
                         onFilterChange = viewModel::setPersonFilter,
                         onToggleSmartLockAt = viewModel::toggleStudioSmartLockAt,
@@ -192,6 +194,7 @@ fun GhaddAlBasarApp(
                     AppTab.SHIELD -> ProtectionShieldScreen(
                         settings = settings,
                         status = shieldStatus,
+                        onTargetChange = viewModel::setBlurTarget,
                         onSmartLockEnabledChange = viewModel::setSmartLockEnabled,
                         onSmartLockBlurOthersChange = viewModel::setSmartLockBlurOthers,
                         onAudioSensitivityChange = viewModel::setAudioSensitivity,

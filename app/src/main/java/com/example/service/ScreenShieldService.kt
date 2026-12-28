@@ -101,9 +101,11 @@ class ScreenShieldService : Service() {
     private val activeOverrideById = ConcurrentHashMap<String, Boolean>()
     private val smartLockTracker = SmartLockTracker()
     private val aiFaceGuard = AiFaceGuard()
-    private val adaptiveResolution = AdaptiveResolutionController(baseWidth = 960, minWidth = 360)
+    private val adaptiveResolution = AdaptiveResolutionController(baseWidth = 960, minWidth = 384)
     @Volatile
     private var lastInferenceMs: Long = 0L
+    @Volatile
+    private var lastMotionSpeedNorm: Float = 0f
     @Volatile
     private var smartLockManuallyDisabled: Boolean = false
 
@@ -284,7 +286,7 @@ class ScreenShieldService : Service() {
         val capW = max(180, (w * scale).roundToInt())
         val capH = max(320, (h * scale).roundToInt())
 
-        val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+        val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 3)
         imageReader = reader
         reader.setOnImageAvailableListener({ ir ->
             val image = runCatching { ir.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
@@ -323,12 +325,21 @@ class ScreenShieldService : Service() {
 
             val currentSettings = settings
             scope.launch {
+                var detectBitmap: Bitmap? = null
                 try {
                     val engine = detector ?: return@launch
                     val startMs = SystemClock.elapsedRealtime()
+                    val targetDetW = adaptiveResolution.currentWidth.coerceIn(320, bitmap.width)
+                    detectBitmap = if (targetDetW < bitmap.width) {
+                        val s = targetDetW.toFloat() / bitmap.width.toFloat()
+                        val detH = max(160, (bitmap.height * s).roundToInt())
+                        runCatching { Bitmap.createScaledBitmap(bitmap, targetDetW, detH, true) }.getOrNull() ?: bitmap
+                    } else {
+                        bitmap
+                    }
                     val result = runCatching {
                         engine.detectMasks(
-                            bitmap = bitmap,
+                            bitmap = detectBitmap,
                             personFilter = currentSettings.personFilter,
                             blurTarget = currentSettings.blurTarget,
                             isStaticFrame = false,
@@ -339,9 +350,15 @@ class ScreenShieldService : Service() {
                     }.getOrNull() ?: return@launch
                     val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
                     lastInferenceMs = elapsedMs
-                    adaptiveResolution.recommendWidth(elapsedMs)
+                    val frameMaxSpeed = result.masks.maxOfOrNull {
+                        kotlin.math.hypot(it.velocityX.toDouble(), it.velocityY.toDouble()).toFloat()
+                    } ?: lastMotionSpeedNorm * 0.5f
+                    lastMotionSpeedNorm = frameMaxSpeed
+                    adaptiveResolution.recommendWidth(elapsedMs, frameMaxSpeed)
                     applyDetectedMasks(result.masks, currentSettings, bitmap)
                 } finally {
+                    val det = detectBitmap
+                    if (det != null && det !== bitmap && !det.isRecycled) det.recycle()
                     if (!bitmap.isRecycled) bitmap.recycle()
                     isProcessingFrame.set(false)
                 }
@@ -844,10 +861,10 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         val defaultColor = BlurRenderer.computeUniformBrownGrayColor(null, 0, 0, 0, 0)
         for (group in snapshot) {
             val b = group.bounds
-            val shiftX = if (group.isStaticFrozen) 0f else (group.velocityX * dtSec).coerceIn(-0.06f, 0.06f)
-            val shiftY = if (group.isStaticFrozen) 0f else (group.velocityY * dtSec).coerceIn(-0.06f, 0.06f)
-            val deltaW = if (group.isStaticFrozen) 0f else (group.velocityW * dtSec).coerceIn(-0.08f, 0.08f)
-            val deltaH = if (group.isStaticFrozen) 0f else (group.velocityH * dtSec).coerceIn(-0.08f, 0.08f)
+            val shiftX = if (group.isStaticFrozen) 0f else (group.velocityX * dtSec).coerceIn(-0.09f, 0.09f)
+            val shiftY = if (group.isStaticFrozen) 0f else (group.velocityY * dtSec).coerceIn(-0.09f, 0.09f)
+            val deltaW = if (group.isStaticFrozen) 0f else (group.velocityW * dtSec).coerceIn(-0.09f, 0.09f)
+            val deltaH = if (group.isStaticFrozen) 0f else (group.velocityH * dtSec).coerceIn(-0.09f, 0.09f)
             val predCx = b.centerX() + shiftX
             val predCy = b.centerY() + shiftY
             val halfW = (b.width() + deltaW).coerceAtLeast(0.004f) * 0.5f
@@ -881,9 +898,9 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                     (faceRectPx.right + padX).coerceIn(0f, vw),
                     (faceRectPx.bottom + padY).coerceIn(0f, vh)
                 )
-                val corner = (minOf(drawRect.width(), drawRect.height()) * 0.20f).coerceIn(8f, 38f)
-                val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.10f).coerceIn(4f, 30f)
-                val inset = featherPx * 0.85f
+                val corner = (minOf(drawRect.width(), drawRect.height()) * 0.22f).coerceIn(8f, 40f)
+                val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.14f).coerceIn(6f, 38f)
+                val inset = featherPx * 0.90f
                 val patch = boxPatches[group.groupId]
                 if (patch != null && !patch.isRecycled) {
                     // Patch already carries silky DST_IN feathered alpha edges & rotation from BlurRenderer.

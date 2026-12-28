@@ -82,6 +82,7 @@ import com.example.ui.theme.ActiveShieldRed
 fun ProtectionShieldScreen(
     settings: AppSettings,
     status: ScreenShieldStatus,
+    onTargetChange: (com.example.domain.model.BlurTarget) -> Unit = {},
     onSmartLockEnabledChange: (Boolean) -> Unit = {},
     onSmartLockBlurOthersChange: (Boolean) -> Unit = {},
     onAudioSensitivityChange: (AudioSensitivity) -> Unit = {},
@@ -278,12 +279,29 @@ fun ProtectionShieldScreen(
                 )
                 Text(
                     text = if (renderMode == BlurRenderMode.SHIELD_BOX) {
-                        "مربع/مستطيل تمويه ضبابي ناعم بلون ضبابي طبيعي (غير مصمت) يغطي المنطقة المستهدفة أو المجموعة المتقاربة بالكامل فوق التطبيقات الأصلية."
+                        "مربع/مستطيل تمويه ضبابي ناعم متناغم مع ألوان الخلفية وحواف ذائبة جداً مع شارة «قفل ذكي» وزوايا تتبع خضراء."
                     } else {
-                        "قناع بيضاوي/عضوي ناعم الحواف يطابق محيط الوجه بدقة مع استثناء الشعر واللحية والبيئة المحيطة قدر الإمكان."
+                        "قناع عضوي ناعم الحواف بنفس التدرج الترابي/الرمادي-البني الموحّد يغطي الحاجب والعينين والأنف والفم ويستثني الشعر واللحية."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "هدف التمويه في الدرع",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                GhaddSegmentedTabs(
+                    labels = listOf("الوجه الكامل", "الجسم الكامل"),
+                    selectedIndex = if (settings.blurTarget == com.example.domain.model.BlurTarget.FULL_PERSON || settings.blurTarget == com.example.domain.model.BlurTarget.PERSONS_AND_FACES) 1 else 0,
+                    onSelect = { idx ->
+                        onTargetChange(
+                            if (idx == 0) com.example.domain.model.BlurTarget.FULL_FACE
+                            else com.example.domain.model.BlurTarget.FULL_PERSON
+                        )
+                    },
+                    testTagPrefix = "shield_target_tab"
                 )
             }
         }

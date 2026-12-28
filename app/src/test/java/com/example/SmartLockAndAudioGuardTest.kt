@@ -19,6 +19,9 @@ import com.aistudio.ghaddalbasar.khfpzm.audio.AudioContentAnalyzer
 import com.example.ai.BlurRenderer
 import com.example.domain.model.AudioSensitivity
 import com.example.domain.model.BlurStyle
+import com.example.shared.AdaptiveResolutionController
+import com.example.ui.components.VideoTrackedKeyframe
+import com.example.ui.components.interpolateVideoMasks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -296,5 +299,52 @@ class SmartLockAndAudioGuardTest {
         )
         assertEquals(AudioAlertLevel.ALERT, afterCooldown.alertLevel)
         assertTrue(afterCooldown.shouldTriggerAction)
+    }
+
+    @Test
+    fun `adaptive resolution controller lowers width during fast scroll and recovers when settled`() {
+        val controller = AdaptiveResolutionController(baseWidth = 960, minWidth = 384)
+        assertEquals(960, controller.currentWidth)
+
+        val scrolled = controller.recommendWidth(lastInferenceMs = 25L, motionSpeedNorm = 0.85f)
+        assertTrue(
+            "Fast scrolling must step down internal detection width immediately",
+            scrolled <= AdaptiveResolutionController.FAST_SCROLL_MAX_WIDTH
+        )
+
+        var recovered = scrolled
+        repeat(6) {
+            recovered = controller.recommendWidth(lastInferenceMs = 18L, motionSpeedNorm = 0.02f)
+        }
+        assertEquals("Settled fast inference must restore crisp full resolution", 960, recovered)
+    }
+
+    @Test
+    fun `video keyframe interpolation smoothly tracks moving identity and separates distant targets`() {
+        val f0 = VideoTrackedKeyframe(
+            timestampMs = 0L,
+            groups = listOf(
+                GroupedBlurRegion("1", listOf("1"), RectF(0.10f, 0.20f, 0.26f, 0.44f), rollAngleDeg = 0f),
+                GroupedBlurRegion("2", listOf("2"), RectF(0.70f, 0.20f, 0.86f, 0.44f), rollAngleDeg = 0f)
+            ),
+            colorsByGroupId = mapOf("1" to Color.rgb(122, 111, 103), "2" to Color.rgb(122, 111, 103))
+        )
+        val f1 = VideoTrackedKeyframe(
+            timestampMs = 1_000L,
+            groups = listOf(
+                GroupedBlurRegion("1", listOf("1"), RectF(0.20f, 0.20f, 0.36f, 0.44f), rollAngleDeg = 10f),
+                GroupedBlurRegion("2", listOf("2"), RectF(0.70f, 0.30f, 0.86f, 0.54f), rollAngleDeg = -6f)
+            ),
+            colorsByGroupId = mapOf("1" to Color.rgb(138, 122, 110), "2" to Color.rgb(122, 111, 103))
+        )
+
+        val (midGroups, _) = interpolateVideoMasks(listOf(f0, f1), 500L)
+        assertEquals(2, midGroups.size)
+        val g1 = midGroups.first { it.groupId == "1" }
+        val g2 = midGroups.first { it.groupId == "2" }
+        assertEquals(0.15f, g1.bounds.left, 0.005f)
+        assertEquals(5f, g1.rollAngleDeg, 0.2f)
+        assertEquals(0.25f, g2.bounds.top, 0.005f)
+        assertEquals(-3f, g2.rollAngleDeg, 0.2f)
     }
 }
