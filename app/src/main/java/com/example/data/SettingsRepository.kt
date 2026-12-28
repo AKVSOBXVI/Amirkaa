@@ -52,7 +52,8 @@ class SettingsRepository(private val context: Context) {
                 ?: AudioActionMode.ALERT_ONLY,
             audioVibrateOnAlert = prefs[KEY_AUDIO_VIBRATE] ?: true,
             femaleAuditThreshold = (prefs[KEY_FEMALE_AUDIT_THRESHOLD] ?: 0.46f).coerceIn(0.35f, 0.75f),
-            maleAuditThreshold = (prefs[KEY_MALE_AUDIT_THRESHOLD] ?: 0.50f).coerceIn(0.35f, 0.75f)
+            maleAuditThreshold = (prefs[KEY_MALE_AUDIT_THRESHOLD] ?: 0.50f).coerceIn(0.35f, 0.75f),
+            liveStreamPermittedApps = prefs[KEY_LIVE_PERMITTED_APPS] ?: emptySet()
         )
     }
 
@@ -158,6 +159,14 @@ class SettingsRepository(private val context: Context) {
         context.ghaddSettingsDataStore.edit { it[KEY_MALE_AUDIT_THRESHOLD] = threshold.coerceIn(0.35f, 0.75f) }
     }
 
+    suspend fun setLiveStreamAppPermission(appId: String, granted: Boolean) {
+        context.ghaddSettingsDataStore.edit { prefs ->
+            val current = prefs[KEY_LIVE_PERMITTED_APPS]?.toMutableSet() ?: mutableSetOf()
+            if (granted) current.add(appId) else current.remove(appId)
+            prefs[KEY_LIVE_PERMITTED_APPS] = current
+        }
+    }
+
     companion object {
         private val KEY_PERSON_FILTER = stringPreferencesKey("person_filter")
         private val KEY_BLUR_TARGET = stringPreferencesKey("blur_target")
@@ -180,5 +189,6 @@ class SettingsRepository(private val context: Context) {
         private val KEY_AUDIO_VIBRATE = booleanPreferencesKey("audio_vibrate_on_alert")
         private val KEY_FEMALE_AUDIT_THRESHOLD = floatPreferencesKey("female_audit_threshold")
         private val KEY_MALE_AUDIT_THRESHOLD = floatPreferencesKey("male_audit_threshold")
+        private val KEY_LIVE_PERMITTED_APPS = stringSetPreferencesKey("live_stream_permitted_apps")
     }
 }

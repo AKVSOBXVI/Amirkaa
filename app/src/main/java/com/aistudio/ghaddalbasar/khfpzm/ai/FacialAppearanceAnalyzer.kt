@@ -26,7 +26,9 @@ data class FacialStructureCues(
     val waistToHipRatio: Float? = null,
     val longHairScore: Float? = null,
     val hasLongHair: Boolean = false,
-    val longHairHint: Boolean? = null
+    val longHairHint: Boolean? = null,
+    val eyeLinerOrLashDefinitionScore: Float? = null,
+    val lipDefinitionScore: Float? = null
 )
 
 data class FemaleVoiceCue(
@@ -222,7 +224,9 @@ object FacialAppearanceAnalyzer {
         shoulderToHipRatio: Float? = null,
         waistToHipRatio: Float? = null,
         browRidgeProminenceHint: Float? = null,
-        longHairScore: Float? = null
+        longHairScore: Float? = null,
+        eyeLinerOrLashDefinitionScore: Float? = null,
+        lipDefinitionScore: Float? = null
     ): FacialStructureCues {
         val fw = faceBounds.width()
         val fh = faceBounds.height()
@@ -301,7 +305,9 @@ object FacialAppearanceAnalyzer {
             waistToHipRatio = waistToHipRatio?.coerceIn(0.45f, 1.5f),
             longHairScore = hairScore,
             hasLongHair = hasLongHair,
-            longHairHint = if (hairScore != null) hasLongHair else null
+            longHairHint = if (hairScore != null) hasLongHair else null,
+            eyeLinerOrLashDefinitionScore = eyeLinerOrLashDefinitionScore?.coerceIn(0f, 1f),
+            lipDefinitionScore = lipDefinitionScore?.coerceIn(0f, 1f)
         )
     }
 

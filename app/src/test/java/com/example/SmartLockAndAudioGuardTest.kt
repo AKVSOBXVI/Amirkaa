@@ -451,4 +451,67 @@ class SmartLockAndAudioGuardTest {
         com.example.service.LiveStreamBlurService.setRenderMode(BlurRenderMode.MEDIATOR_CONTOUR)
         assertEquals(BlurRenderMode.MEDIATOR_CONTOUR, com.example.service.LiveStreamBlurService.renderModeFlow.value)
     }
+
+    @Test
+    fun `female eye lash and lip definition cues help only female auditor and reject facial hair`() {
+        val pixels = IntArray(128 * 128) { Color.rgb(218, 182, 158) }
+        // Crisp dark upper eye/lash bands.
+        for (y in 38..46) {
+            for (x in 30..54) pixels[y * 128 + x] = if (y == 41 || y == 42) Color.rgb(24, 20, 20) else Color.rgb(218, 182, 158)
+            for (x in 74..98) pixels[y * 128 + x] = if (y == 41 || y == 42) Color.rgb(24, 20, 20) else Color.rgb(218, 182, 158)
+        }
+        // Defined rose lip contour band.
+        for (y in 86..95) {
+            for (x in 48..80) pixels[y * 128 + x] = Color.rgb(198, 76, 86)
+        }
+        val detail = com.example.ai.FacialDetailAnalyzer.analyze128x128Pixels(pixels)
+        assertTrue("Defined lashes must score visibly", detail.eyeLinerOrLashDefinitionScore >= 0.35f)
+        assertTrue("Defined rose lips must score visibly", detail.lipDefinitionScore >= 0.38f)
+
+        val cues = FacialStructureCues(
+            faceAspectRatio = 1.24f,
+            jawToFaceWidthRatio = null,
+            chinSharpnessRatio = null,
+            browToEyeSpacingRatio = null,
+            landmarksAvailable = false,
+            eyeLinerOrLashDefinitionScore = 0.72f,
+            lipDefinitionScore = 0.68f
+        )
+        val femClean = FemaleAppearanceAuditor.audit(cues, facialHairScore = 0.0f, modelFemaleProbability = 0.45f)
+        assertTrue(femClean.isMatch)
+        assertTrue(femClean.matchedCues.contains("defined_eye_lash"))
+        assertTrue(femClean.matchedCues.contains("defined_lips"))
+
+        val femBlocked = FemaleAppearanceAuditor.audit(cues, facialHairScore = 0.14f, modelFemaleProbability = 0.95f)
+        assertFalse(femBlocked.isMatch)
+        assertTrue(femBlocked.hasDenseFacialHair)
+
+        val maleIsolated = MaleAppearanceAuditor.audit(cues, facialHairScore = 0.0f, modelMaleProbability = 0.45f)
+        assertFalse(maleIsolated.matchedCues.contains("defined_eye_lash"))
+        assertFalse(maleIsolated.matchedCues.contains("defined_lips"))
+    }
+
+    @Test
+    fun `zero lag appear and vanish thresholds stay tightly bounded`() {
+        assertTrue(com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator.DEFAULT_HOLD_TIMEOUT_MS <= 100L)
+        assertTrue(SmartLockTracker.DEFAULT_MAX_MISS_FRAMES <= 2)
+    }
+
+    @Test
+    fun `live stream guard tracks per app permissions and instant face blur toggle`() {
+        com.example.service.LiveStreamBlurService.syncPermittedApps(setOf("tiktok", "instagram"))
+        assertTrue("tiktok" in com.example.service.LiveStreamBlurService.permittedLiveAppsFlow.value)
+        com.example.service.LiveStreamBlurService.setActiveLiveApp("tiktok")
+        assertEquals("TikTok", com.example.service.LiveStreamBlurService.resolveAppLabel(com.example.service.LiveStreamBlurService.activeLiveAppFlow.value))
+
+        // Revoking permission clears active app selection immediately.
+        com.example.service.LiveStreamBlurService.syncPermittedApps(setOf("instagram"))
+        assertNull(com.example.service.LiveStreamBlurService.activeLiveAppFlow.value)
+
+        // Instant face blur on/off selection.
+        com.example.service.LiveStreamBlurService.setFaceBlurEnabled(false)
+        assertFalse(com.example.service.LiveStreamBlurService.faceBlurEnabledFlow.value)
+        com.example.service.LiveStreamBlurService.setFaceBlurEnabled(true)
+        assertTrue(com.example.service.LiveStreamBlurService.faceBlurEnabledFlow.value)
+    }
 }

@@ -197,6 +197,7 @@ fun GhaddAlBasarApp(
                     )
                     AppTab.LIVE -> LiveStreamBlurScreen(
                         settings = settings,
+                        onSetLiveAppPermission = viewModel::setLiveStreamAppPermission,
                         onNotifyMessage = viewModel::notifyStudioMessage
                     )
                     AppTab.SHIELD -> ProtectionShieldScreen(

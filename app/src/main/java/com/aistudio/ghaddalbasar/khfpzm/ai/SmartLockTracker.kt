@@ -429,7 +429,7 @@ class SmartLockTracker(
     }
 
     companion object {
-        const val DEFAULT_MAX_MISS_FRAMES = 4
+        const val DEFAULT_MAX_MISS_FRAMES = 2
         const val SMART_LOCK_BADGE_TEXT = "قفل ذكي"
     }
 }

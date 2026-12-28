@@ -286,6 +286,8 @@ class FocusedGenderBlurEngine(
             var hasModelScore = false
             var beardScore = 0f
             var shadowLikely = false
+            var eyeLashDefScore: Float? = null
+            var lipDefScore: Float? = null
             if (alignedCrop != null) {
                 try {
                     if (classifier != null) {
@@ -296,6 +298,8 @@ class FocusedGenderBlurEngine(
                         }
                         beardScore = pred.lowerFaceMaleCueScore
                         shadowLikely = pred.shadowLikely
+                        eyeLashDefScore = pred.eyeLinerOrLashDefinitionScore
+                        lipDefScore = pred.lipDefinitionScore
                     }
                 } finally {
                     if (!alignedCrop.isRecycled) alignedCrop.recycle()
@@ -334,7 +338,9 @@ class FocusedGenderBlurEngine(
                 rightEyebrowTopContour = rightBrowTopNorm,
                 leftEyebrowBottomContour = leftBrowBotNorm,
                 rightEyebrowBottomContour = rightBrowBotNorm,
-                noseBottomContour = noseBottomNorm
+                noseBottomContour = noseBottomNorm,
+                eyeLinerOrLashDefinitionScore = eyeLashDefScore,
+                lipDefinitionScore = lipDefScore
             )
             val appearanceReport = FacialAppearanceAnalyzer.analyze(
                 modelFemaleProbability = modelFemaleProb,

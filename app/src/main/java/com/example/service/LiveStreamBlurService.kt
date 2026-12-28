@@ -18,9 +18,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+data class LiveStreamAppOption(
+    val id: String,
+    val labelAr: String,
+    val packageName: String? = null
+)
+
 /**
  * Foreground service keeping local on-device Live Stream Blur Camera status visible
- * with one-tap stop control. Performs zero network upload or remote streaming.
+ * with one-tap stop control, per-app explicit permission tracking, and instant
+ * face-blur on/off selection. Performs zero network upload or remote streaming.
  */
 class LiveStreamBlurService : Service() {
 
@@ -32,6 +39,17 @@ class LiveStreamBlurService : Service() {
         const val ACTION_SWITCH_CAMERA = "com.example.action.LIVE_STREAM_SWITCH_CAMERA"
         const val ACTION_SET_MODE = "com.example.action.LIVE_STREAM_SET_MODE"
         const val EXTRA_RENDER_MODE = "extra_render_mode"
+        const val EXTRA_FACE_BLUR_ENABLED = "extra_face_blur_enabled"
+        const val EXTRA_APP_ID = "extra_app_id"
+
+        val LIVE_STREAM_APP_CATALOG: List<LiveStreamAppOption> = listOf(
+            LiveStreamAppOption("tiktok", "TikTok", "com.zhiliaoapp.musically"),
+            LiveStreamAppOption("instagram", "Instagram", "com.instagram.android"),
+            LiveStreamAppOption("youtube", "YouTube", "com.google.android.youtube"),
+            LiveStreamAppOption("facebook", "Facebook", "com.facebook.katana"),
+            LiveStreamAppOption("snapchat", "Snapchat", "com.snapchat.android"),
+            LiveStreamAppOption("other", "تطبيق بث آخر", null)
+        )
 
         private val _isStreamingFlow = MutableStateFlow(false)
         val isStreamingFlow: StateFlow<Boolean> = _isStreamingFlow.asStateFlow()
@@ -42,10 +60,28 @@ class LiveStreamBlurService : Service() {
         private val _renderModeFlow = MutableStateFlow(BlurRenderMode.MEDIATOR_CONTOUR)
         val renderModeFlow: StateFlow<BlurRenderMode> = _renderModeFlow.asStateFlow()
 
-        fun start(context: Context, mode: BlurRenderMode = _renderModeFlow.value) {
+        private val _faceBlurEnabledFlow = MutableStateFlow(true)
+        val faceBlurEnabledFlow: StateFlow<Boolean> = _faceBlurEnabledFlow.asStateFlow()
+
+        private val _activeLiveAppFlow = MutableStateFlow<String?>(null)
+        val activeLiveAppFlow: StateFlow<String?> = _activeLiveAppFlow.asStateFlow()
+
+        private val _permittedLiveAppsFlow = MutableStateFlow<Set<String>>(emptySet())
+        val permittedLiveAppsFlow: StateFlow<Set<String>> = _permittedLiveAppsFlow.asStateFlow()
+
+        fun start(
+            context: Context,
+            mode: BlurRenderMode = _renderModeFlow.value,
+            faceBlurEnabled: Boolean = _faceBlurEnabledFlow.value,
+            appId: String? = _activeLiveAppFlow.value
+        ) {
+            _faceBlurEnabledFlow.value = faceBlurEnabled
+            _activeLiveAppFlow.value = appId
             val intent = Intent(context, LiveStreamBlurService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RENDER_MODE, mode.name)
+                putExtra(EXTRA_FACE_BLUR_ENABLED, faceBlurEnabled)
+                if (appId != null) putExtra(EXTRA_APP_ID, appId)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -68,6 +104,25 @@ class LiveStreamBlurService : Service() {
         fun setRenderMode(mode: BlurRenderMode) {
             _renderModeFlow.value = mode
         }
+
+        fun setFaceBlurEnabled(enabled: Boolean) {
+            _faceBlurEnabledFlow.value = enabled
+        }
+
+        fun setActiveLiveApp(appId: String?) {
+            _activeLiveAppFlow.value = appId
+        }
+
+        fun syncPermittedApps(apps: Set<String>) {
+            _permittedLiveAppsFlow.value = apps
+            val active = _activeLiveAppFlow.value
+            if (active != null && active !in apps) {
+                _activeLiveAppFlow.value = null
+            }
+        }
+
+        fun resolveAppLabel(appId: String?): String =
+            LIVE_STREAM_APP_CATALOG.firstOrNull { it.id == appId }?.labelAr ?: "معاينة داخلية"
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -97,6 +152,12 @@ class LiveStreamBlurService : Service() {
                 val modeName = intent?.getStringExtra(EXTRA_RENDER_MODE)
                 val parsed = runCatching { BlurRenderMode.valueOf(modeName ?: "") }.getOrNull()
                 if (parsed != null) _renderModeFlow.value = parsed
+                if (intent != null && intent.hasExtra(EXTRA_FACE_BLUR_ENABLED)) {
+                    _faceBlurEnabledFlow.value = intent.getBooleanExtra(EXTRA_FACE_BLUR_ENABLED, true)
+                }
+                if (intent != null && intent.hasExtra(EXTRA_APP_ID)) {
+                    _activeLiveAppFlow.value = intent.getStringExtra(EXTRA_APP_ID)
+                }
                 _isStreamingFlow.value = true
                 startAsForeground()
             }

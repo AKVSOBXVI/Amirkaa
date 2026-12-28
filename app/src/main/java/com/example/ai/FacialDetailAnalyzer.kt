@@ -10,14 +10,18 @@ data class FacialDetailReport(
     val shadowLikely: Boolean,
     val mustacheTraceScore: Float = 0f,
     val beardTraceScore: Float = 0f,
-    val hasAnyFacialHairTrace: Boolean = false
+    val hasAnyFacialHairTrace: Boolean = false,
+    val eyeLinerOrLashDefinitionScore: Float = 0f,
+    val lipDefinitionScore: Float = 0f
 )
 
 /**
  * Samples cheek luminance as skin baseline, then separately inspects:
  * 1. Upper-lip (mustache / mustache trace) zone
  * 2. Chin & jaw (beard / beard trace) zone
- * to detect full or partial facial hair while filtering out weak uneven lighting shadows.
+ * 3. Eye / lash definition band (dark crisp edge contrast)
+ * 4. Lip definition band (warm chromatic saturation vs cheek skin)
+ * to support decoupled gender auditing while filtering out weak uneven lighting shadows.
  */
 object FacialDetailAnalyzer {
     private const val TRACE_DETECT_THRESHOLD = 0.09f
@@ -31,21 +35,30 @@ object FacialDetailAnalyzer {
         var leftCheekCount = 0
         var rightCheekSum = 0.0
         var rightCheekCount = 0
+        var cheekChromaSum = 0.0
+        var cheekCount = 0
 
         for (y in 46 until 72) {
             val rowOffset = y * 128
             for (x in 22 until 50) {
-                leftCheekSum += luma(pixels[rowOffset + x])
+                val px = pixels[rowOffset + x]
+                leftCheekSum += luma(px)
+                cheekChromaSum += lipWarmthChroma(px)
                 leftCheekCount++
+                cheekCount++
             }
             for (x in 78 until 106) {
-                rightCheekSum += luma(pixels[rowOffset + x])
+                val px = pixels[rowOffset + x]
+                rightCheekSum += luma(px)
+                cheekChromaSum += lipWarmthChroma(px)
                 rightCheekCount++
+                cheekCount++
             }
         }
         val leftCheekAvg = if (leftCheekCount > 0) leftCheekSum / leftCheekCount else 128.0
         val rightCheekAvg = if (rightCheekCount > 0) rightCheekSum / rightCheekCount else 128.0
         val cheekAvg = ((leftCheekAvg + rightCheekAvg) * 0.5).coerceAtLeast(18.0)
+        val cheekChromaAvg = if (cheekCount > 0) cheekChromaSum / cheekCount else 0.0
         val lightingDiff = abs(leftCheekAvg - rightCheekAvg)
         val lightingSkewed = lightingDiff > 34.0
 
@@ -55,6 +68,14 @@ object FacialDetailAnalyzer {
         val beard = measureZone(pixels, xStart = 32, xEnd = 96, yStart = 92, yEnd = 122, cheekAvg = cheekAvg)
         // Full lower-face combined check (preserves continuity across partial stubble)
         val lower = measureZone(pixels, xStart = 34, xEnd = 94, yStart = 76, yEnd = 118, cheekAvg = cheekAvg)
+
+        // Zone 3: Eye / lash definition (left + right upper eye band)
+        val leftEyeDef = measureEyeLashDefinition(pixels, xStart = 28, xEnd = 56, yStart = 34, yEnd = 50, cheekAvg = cheekAvg)
+        val rightEyeDef = measureEyeLashDefinition(pixels, xStart = 72, xEnd = 100, yStart = 34, yEnd = 50, cheekAvg = cheekAvg)
+        val eyeLashDefScore = ((leftEyeDef + rightEyeDef) * 0.5f).coerceIn(0f, 1f)
+
+        // Zone 4: Lip color/contour definition relative to surrounding cheek skin
+        val lipDefScore = measureLipDefinition(pixels, xStart = 44, xEnd = 84, yStart = 84, yEnd = 98, cheekChromaAvg = cheekChromaAvg)
 
         val mustacheRaw = mustache.score
         val beardRaw = beard.score
@@ -79,8 +100,73 @@ object FacialDetailAnalyzer {
             shadowLikely = shadowLikely,
             mustacheTraceScore = effectiveMustache,
             beardTraceScore = effectiveBeard,
-            hasAnyFacialHairTrace = hasTrace
+            hasAnyFacialHairTrace = hasTrace,
+            eyeLinerOrLashDefinitionScore = eyeLashDefScore,
+            lipDefinitionScore = lipDefScore
         )
+    }
+
+    private fun measureEyeLashDefinition(
+        pixels: IntArray,
+        xStart: Int,
+        xEnd: Int,
+        yStart: Int,
+        yEnd: Int,
+        cheekAvg: Double
+    ): Float {
+        var darkEdgePixels = 0
+        var total = 0
+        var verticalContrastSum = 0.0
+        for (y in yStart until yEnd) {
+            val rowOffset = y * 128
+            val prevRow = ((y - 1).coerceAtLeast(0)) * 128
+            for (x in xStart until xEnd) {
+                val cur = luma(pixels[rowOffset + x])
+                val above = luma(pixels[prevRow + x])
+                val vDiff = abs(cur - above)
+                verticalContrastSum += vDiff
+                if (cur < cheekAvg * 0.52 && vDiff > 16.0) darkEdgePixels++
+                total++
+            }
+        }
+        if (total == 0) return 0f
+        val edgeRatio = darkEdgePixels.toDouble() / total
+        val avgVContrast = verticalContrastSum / total
+        return (edgeRatio * 3.8 + (avgVContrast / 34.0).coerceAtMost(1.0) * 0.55).toFloat().coerceIn(0f, 1f)
+    }
+
+    private fun measureLipDefinition(
+        pixels: IntArray,
+        xStart: Int,
+        xEnd: Int,
+        yStart: Int,
+        yEnd: Int,
+        cheekChromaAvg: Double
+    ): Float {
+        var lipSum = 0.0
+        var definedCount = 0
+        var total = 0
+        for (y in yStart until yEnd) {
+            val rowOffset = y * 128
+            for (x in xStart until xEnd) {
+                val c = lipWarmthChroma(pixels[rowOffset + x])
+                lipSum += c
+                if (c > cheekChromaAvg + 16.0) definedCount++
+                total++
+            }
+        }
+        if (total == 0) return 0f
+        val avgDiff = ((lipSum / total) - cheekChromaAvg).coerceAtLeast(0.0)
+        val definedRatio = definedCount.toDouble() / total
+        return ((avgDiff / 42.0).coerceAtMost(1.0) * 0.55 + definedRatio * 0.75).toFloat().coerceIn(0f, 1f)
+    }
+
+    private fun lipWarmthChroma(pixel: Int): Double {
+        val r = Color.red(pixel).toDouble()
+        val g = Color.green(pixel).toDouble()
+        val b = Color.blue(pixel).toDouble()
+        // Emphasizes rose/coral/red lip saturation above neutral skin tone.
+        return (r - (g * 0.65 + b * 0.35)).coerceAtLeast(0.0)
     }
 
     private data class ZoneStats(val score: Float, val avgTexture: Double, val contrastDrop: Double)

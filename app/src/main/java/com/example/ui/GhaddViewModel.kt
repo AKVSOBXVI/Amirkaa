@@ -191,6 +191,19 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setLiveStreamAppPermission(appId: String, granted: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setLiveStreamAppPermission(appId, granted)
+            val updated = settings.value.liveStreamPermittedApps.toMutableSet().apply {
+                if (granted) add(appId) else remove(appId)
+            }
+            com.example.service.LiveStreamBlurService.syncPermittedApps(updated)
+            if (granted) {
+                com.example.service.LiveStreamBlurService.setActiveLiveApp(appId)
+            }
+        }
+    }
+
     fun toggleStudioSmartLockAt(normX: Float, normY: Float) {
         val cur = _studioState.value
         val masks = cur.detectedMasks

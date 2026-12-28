@@ -89,8 +89,11 @@ import com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator
 import com.example.ai.BlurRenderer
 import com.example.ai.PersonDetectorEngine
 import com.example.domain.model.AppSettings
+import com.example.service.LiveStreamAppOption
 import com.example.service.LiveStreamBlurService
 import com.example.shared.AdaptiveResolutionController
+import com.example.ui.components.ChipWrapRow
+import com.example.ui.components.EmeraldChoiceChip
 import com.example.ui.components.GhaddScreenHeader
 import com.example.ui.components.GhaddSegmentedTabs
 import com.example.ui.theme.ActiveShieldRed
@@ -112,7 +115,8 @@ import kotlin.math.roundToInt
 private data class LiveMaskState(
     val groups: List<GroupedBlurRegion> = emptyList(),
     val colorsByGroupId: Map<String, Int> = emptyMap(),
-    val renderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR
+    val renderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR,
+    val blurEnabled: Boolean = true
 )
 
 /**
@@ -157,7 +161,7 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val snap = state
-        if (snap.groups.isEmpty() || width <= 1 || height <= 1) return
+        if (!snap.blurEnabled || snap.groups.isEmpty() || width <= 1 || height <= 1) return
 
         val vw = width.toFloat()
         val vh = height.toFloat()
@@ -374,6 +378,7 @@ private class LiveCamera2Controller(
 @Composable
 fun LiveStreamBlurScreen(
     settings: AppSettings,
+    onSetLiveAppPermission: (String, Boolean) -> Unit = { _, _ -> },
     onNotifyMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -381,6 +386,12 @@ fun LiveStreamBlurScreen(
     val isStreaming by LiveStreamBlurService.isStreamingFlow.collectAsStateWithLifecycle()
     val isFrontCamera by LiveStreamBlurService.isFrontCameraFlow.collectAsStateWithLifecycle()
     val renderMode by LiveStreamBlurService.renderModeFlow.collectAsStateWithLifecycle()
+    val faceBlurEnabled by LiveStreamBlurService.faceBlurEnabledFlow.collectAsStateWithLifecycle()
+    val activeLiveApp by LiveStreamBlurService.activeLiveAppFlow.collectAsStateWithLifecycle()
+
+    LaunchedEffect(settings.liveStreamPermittedApps) {
+        LiveStreamBlurService.syncPermittedApps(settings.liveStreamPermittedApps)
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -391,6 +402,9 @@ fun LiveStreamBlurScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var trackedFaceCount by remember { mutableIntStateOf(0) }
     var showStreamGuideDialog by remember { mutableStateOf(false) }
+    var pendingPermissionApp by remember { mutableStateOf<LiveStreamAppOption?>(null) }
+    var showStreamBlurChoiceDialog by remember { mutableStateOf(false) }
+    var pendingBlurChoiceOnGrant by remember { mutableStateOf(true) }
 
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
     var overlayViewRef by remember { mutableStateOf<LiveBlurOverlayView?>(null) }
@@ -405,8 +419,17 @@ fun LiveStreamBlurScreen(
     ) { granted ->
         hasCameraPermission = granted
         if (granted) {
-            LiveStreamBlurService.start(context, renderMode)
-            statusMessage = "الكاميرا المموهة جاهزة للمعاينة المحلية"
+            LiveStreamBlurService.start(
+                context = context,
+                mode = renderMode,
+                faceBlurEnabled = pendingBlurChoiceOnGrant,
+                appId = activeLiveApp
+            )
+            statusMessage = if (pendingBlurChoiceOnGrant) {
+                "بدأ البث/المعاينة مع تمويه الوجه"
+            } else {
+                "بدأ البث/المعاينة بدون تمويه الوجه"
+            }
         } else {
             statusMessage = "يرجى منح إذن الكاميرا لتشغيل معاينة البث المباشر المموهة"
         }
@@ -442,6 +465,7 @@ fun LiveStreamBlurScreen(
     LaunchedEffect(
         isStreaming,
         hasCameraPermission,
+        faceBlurEnabled,
         renderMode,
         settings.personFilter,
         settings.blurTarget,
@@ -450,6 +474,14 @@ fun LiveStreamBlurScreen(
         settings.grayscaleBlur
     ) {
         if (!isStreaming || !hasCameraPermission) return@LaunchedEffect
+        if (!faceBlurEnabled) {
+            overlayViewRef?.updateState(
+                LiveMaskState(groups = emptyList(), renderMode = renderMode, blurEnabled = false)
+            )
+            coordinatorMap.clear()
+            trackedFaceCount = 0
+            return@LaunchedEffect
+        }
         detectorEngine.resetTrackingState()
         while (isActive) {
             val tv = textureViewRef
@@ -654,6 +686,65 @@ fun LiveStreamBlurScreen(
             }
         }
 
+        // Per-app explicit consent selector for Live Stream Guard.
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("live_per_app_card"),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "اختيار تطبيق البث (بإذن صريح)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = if (activeLiveApp != null) {
+                        "التطبيق المحدد حالياً: ${LiveStreamBlurService.resolveAppLabel(activeLiveApp)} • بإذن مفعّل"
+                    } else {
+                        "اختر تطبيقاً لطلب الإذن الصريح قبل تفعيل وضع البث لهذا التطبيق"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ChipWrapRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalSpacing = 8.dp,
+                    verticalSpacing = 8.dp
+                ) {
+                    LiveStreamBlurService.LIVE_STREAM_APP_CATALOG.forEach { option ->
+                        val isPermitted = option.id in settings.liveStreamPermittedApps
+                        val isSelected = activeLiveApp == option.id
+                        EmeraldChoiceChip(
+                            selected = isSelected,
+                            label = if (isPermitted) "${option.labelAr} ✓" else option.labelAr,
+                            onClick = {
+                                if (isPermitted) {
+                                    if (isSelected) {
+                                        onSetLiveAppPermission(option.id, false)
+                                        statusMessage = "تم إلغاء إذن وضع البث لتطبيق ${option.labelAr}"
+                                    } else {
+                                        LiveStreamBlurService.setActiveLiveApp(option.id)
+                                        statusMessage = "تم اختيار ${option.labelAr} للبث المباشر"
+                                    }
+                                } else {
+                                    pendingPermissionApp = option
+                                }
+                            },
+                            modifier = Modifier.testTag("live_app_chip_${option.id}")
+                        )
+                    }
+                }
+            }
+        }
+
         GhaddSegmentedTabs(
             labels = listOf("الوسيط (لون البشرة)", "الدرع (قفل ذكي)"),
             selectedIndex = if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR) 0 else 1,
@@ -760,7 +851,11 @@ fun LiveStreamBlurScreen(
                                     .background(ActiveShieldRed)
                             )
                             Text(
-                                text = "معاينة مباشرة • $trackedFaceCount وجه",
+                                text = if (faceBlurEnabled) {
+                                    "معاينة مموهة • $trackedFaceCount وجه"
+                                } else {
+                                    "معاينة بدون تمويه الوجه"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onBackground,
                                 maxLines = 1
@@ -792,11 +887,9 @@ fun LiveStreamBlurScreen(
                 if (isStreaming) {
                     LiveStreamBlurService.stop(context)
                     statusMessage = "تم إيقاف معاينة البث المباشر"
-                } else if (hasCameraPermission) {
-                    LiveStreamBlurService.start(context, renderMode)
-                    statusMessage = "تم تشغيل البث المموه محلياً"
                 } else {
-                    permissionLauncher.launch(Manifest.permission.CAMERA)
+                    // Always present quick pre-stream choice: تمويه الوجه vs بدون تمويه الوجه.
+                    showStreamBlurChoiceDialog = true
                 }
             },
             shape = RoundedCornerShape(50.dp),
@@ -883,6 +976,82 @@ fun LiveStreamBlurScreen(
                 maxLines = 1
             )
         }
+    }
+
+    pendingPermissionApp?.let { app ->
+        AlertDialog(
+            onDismissRequest = { pendingPermissionApp = null },
+            title = { Text("إذن تفعيل وضع البث لـ ${app.labelAr}") },
+            text = {
+                Text(
+                    "هل تأذن صراحةً بتفعيل وضع البث المباشر لتطبيق ${app.labelAr}؟\n" +
+                        "ملاحظة: التطبيقات الرسمية مثل TikTok وInstagram قد تحجب طبقات التراكب الخارجية عن الظهور للمشاهدين."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSetLiveAppPermission(app.id, true)
+                        LiveStreamBlurService.setActiveLiveApp(app.id)
+                        statusMessage = "تم منح الإذن لتطبيق ${app.labelAr}"
+                        pendingPermissionApp = null
+                        showStreamBlurChoiceDialog = true
+                    },
+                    modifier = Modifier.testTag("live_permission_allow_btn")
+                ) {
+                    Text("السماح وتفعيل")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPermissionApp = null }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    if (showStreamBlurChoiceDialog) {
+        AlertDialog(
+            onDismissRequest = { showStreamBlurChoiceDialog = false },
+            title = { Text("خيار البث (${LiveStreamBlurService.resolveAppLabel(activeLiveApp)})") },
+            text = {
+                Text("اختر حالة تمويه الوجه لهذا البث قبل التشغيل:")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showStreamBlurChoiceDialog = false
+                        pendingBlurChoiceOnGrant = true
+                        if (hasCameraPermission) {
+                            LiveStreamBlurService.start(context, renderMode, faceBlurEnabled = true, appId = activeLiveApp)
+                            statusMessage = "بدأ البث/المعاينة مع تمويه الوجه"
+                        } else {
+                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    modifier = Modifier.testTag("live_choice_blur_on_btn")
+                ) {
+                    Text("تمويه الوجه")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showStreamBlurChoiceDialog = false
+                        pendingBlurChoiceOnGrant = false
+                        if (hasCameraPermission) {
+                            LiveStreamBlurService.start(context, renderMode, faceBlurEnabled = false, appId = activeLiveApp)
+                            statusMessage = "بدأ البث/المعاينة بدون تمويه الوجه"
+                        } else {
+                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    modifier = Modifier.testTag("live_choice_blur_off_btn")
+                ) {
+                    Text("بدون تمويه الوجه")
+                }
+            }
+        )
     }
 
     if (showStreamGuideDialog) {

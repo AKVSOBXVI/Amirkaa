@@ -16,7 +16,9 @@ data class GenderPrediction(
     val maleConfidence: Float,
     val hasModelScore: Boolean,
     val lowerFaceMaleCueScore: Float = 0f,
-    val shadowLikely: Boolean = false
+    val shadowLikely: Boolean = false,
+    val eyeLinerOrLashDefinitionScore: Float = 0f,
+    val lipDefinitionScore: Float = 0f
 )
 
 enum class InputNormalizationMode {
@@ -95,7 +97,9 @@ class LiteRtGenderClassifier(
             maleConfidence = 0.5f,
             hasModelScore = false,
             lowerFaceMaleCueScore = detail.lowerFaceMaleCueScore,
-            shadowLikely = detail.shadowLikely
+            shadowLikely = detail.shadowLikely,
+            eyeLinerOrLashDefinitionScore = detail.eyeLinerOrLashDefinitionScore,
+            lipDefinitionScore = detail.lipDefinitionScore
         )
 
         return try {
@@ -135,7 +139,9 @@ class LiteRtGenderClassifier(
                     maleConfidence = maleProb,
                     hasModelScore = true,
                     lowerFaceMaleCueScore = detail.lowerFaceMaleCueScore,
-                    shadowLikely = detail.shadowLikely
+                    shadowLikely = detail.shadowLikely,
+                    eyeLinerOrLashDefinitionScore = detail.eyeLinerOrLashDefinitionScore,
+                    lipDefinitionScore = detail.lipDefinitionScore
                 )
             } finally {
                 if (scaled !== faceBitmap && !scaled.isRecycled) scaled.recycle()
@@ -146,7 +152,9 @@ class LiteRtGenderClassifier(
                 maleConfidence = 0.5f,
                 hasModelScore = false,
                 lowerFaceMaleCueScore = detail.lowerFaceMaleCueScore,
-                shadowLikely = detail.shadowLikely
+                shadowLikely = detail.shadowLikely,
+                eyeLinerOrLashDefinitionScore = detail.eyeLinerOrLashDefinitionScore,
+                lipDefinitionScore = detail.lipDefinitionScore
             )
         }
     }

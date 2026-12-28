@@ -134,7 +134,8 @@ data class AppSettings(
     val audioActionMode: AudioActionMode = AudioActionMode.ALERT_ONLY,
     val audioVibrateOnAlert: Boolean = true,
     val femaleAuditThreshold: Float = 0.46f,
-    val maleAuditThreshold: Float = 0.50f
+    val maleAuditThreshold: Float = 0.50f,
+    val liveStreamPermittedApps: Set<String> = emptySet()
 )
 
 data class ClonedAppTemplate(

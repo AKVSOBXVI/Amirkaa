@@ -25,6 +25,8 @@ data class FemaleReferenceProfile(
     val shoulderToHipMaxRatio: Float = 1.08f,
     val waistToHipMaxRatio: Float = 0.80f,
     val longHairMinScore: Float = 0.45f,
+    val eyeLashMinScore: Float = 0.42f,
+    val lipDefinitionMinScore: Float = 0.38f,
     val femaleVoiceMinScore: Float = 0.50f,
     val maxFacialHairScore: Float = 0.08f,
     val matchThreshold: Float = 0.50f
@@ -145,6 +147,18 @@ object FemaleAppearanceAuditor {
         ) {
             matched.add("female_body_ratio")
             cueBoost += 0.060f
+        }
+
+        // Auxiliary visual cues extracted from defined eye/lash line and lip contour (female path ONLY).
+        val eyeLashDef = cues.eyeLinerOrLashDefinitionScore?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+        if (eyeLashDef != null && eyeLashDef >= REFERENCE_PROFILE.eyeLashMinScore) {
+            matched.add("defined_eye_lash")
+            cueBoost += 0.055f
+        }
+        val lipDef = cues.lipDefinitionScore?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+        if (lipDef != null && lipDef >= REFERENCE_PROFILE.lipDefinitionMinScore) {
+            matched.add("defined_lips")
+            cueBoost += 0.050f
         }
 
         // Female-only voice cue integration (works across both close and far distances; never leaks to male auditor).
