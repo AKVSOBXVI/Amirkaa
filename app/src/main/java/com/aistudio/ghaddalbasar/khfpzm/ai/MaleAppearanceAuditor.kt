@@ -21,8 +21,8 @@ data class MaleReferenceProfile(
     val cheekMaxFullnessRatio: Float = 1.13f,
     val noseMinFaceRatio: Float = 0.25f,
     val shoulderToHipMinRatio: Float = 1.20f,
-    val mustacheOrStubbleMinScore: Float = 0.20f,
-    val confirmedFacialHairHardScore: Float = 0.25f,
+    val mustacheOrStubbleMinScore: Float = 0.09f,
+    val confirmedFacialHairHardScore: Float = 0.12f,
     val matchThreshold: Float = 0.50f
 )
 

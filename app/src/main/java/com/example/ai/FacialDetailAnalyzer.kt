@@ -7,14 +7,21 @@ import kotlin.math.max
 data class FacialDetailReport(
     val lowerFaceMaleCueScore: Float,
     val lightingSkewed: Boolean,
-    val shadowLikely: Boolean
+    val shadowLikely: Boolean,
+    val mustacheTraceScore: Float = 0f,
+    val beardTraceScore: Float = 0f,
+    val hasAnyFacialHairTrace: Boolean = false
 )
 
 /**
- * Samples lower-face (mustache/chin/jaw) darkness & texture relative to cheek luminance
- * to detect facial hair while distinguishing weak uneven lighting shadows.
+ * Samples cheek luminance as skin baseline, then separately inspects:
+ * 1. Upper-lip (mustache / mustache trace) zone
+ * 2. Chin & jaw (beard / beard trace) zone
+ * to detect full or partial facial hair while filtering out weak uneven lighting shadows.
  */
 object FacialDetailAnalyzer {
+    private const val TRACE_DETECT_THRESHOLD = 0.09f
+
     fun analyze128x128Pixels(pixels: IntArray): FacialDetailReport {
         if (pixels.size < 128 * 128) {
             return FacialDetailReport(0f, lightingSkewed = false, shadowLikely = false)
@@ -24,10 +31,6 @@ object FacialDetailAnalyzer {
         var leftCheekCount = 0
         var rightCheekSum = 0.0
         var rightCheekCount = 0
-        var lowerSum = 0.0
-        var lowerDarkCount = 0
-        var lowerTextureSum = 0.0
-        var lowerCount = 0
 
         for (y in 46 until 72) {
             val rowOffset = y * 128
@@ -46,35 +49,74 @@ object FacialDetailAnalyzer {
         val lightingDiff = abs(leftCheekAvg - rightCheekAvg)
         val lightingSkewed = lightingDiff > 34.0
 
-        for (y in 76 until 118) {
-            val rowOffset = y * 128
-            for (x in 34 until 94) {
-                val cur = luma(pixels[rowOffset + x])
-                val prev = luma(pixels[rowOffset + x - 1])
-                lowerSum += cur
-                lowerTextureSum += abs(cur - prev)
-                if (cur < cheekAvg * 0.68) lowerDarkCount++
-                lowerCount++
-            }
-        }
+        // Zone 1: Upper-lip / mustache trace inspection
+        val mustache = measureZone(pixels, xStart = 42, xEnd = 86, yStart = 72, yEnd = 88, cheekAvg = cheekAvg)
+        // Zone 2: Chin & jaw / beard trace inspection
+        val beard = measureZone(pixels, xStart = 32, xEnd = 96, yStart = 92, yEnd = 122, cheekAvg = cheekAvg)
+        // Full lower-face combined check (preserves continuity across partial stubble)
+        val lower = measureZone(pixels, xStart = 34, xEnd = 94, yStart = 76, yEnd = 118, cheekAvg = cheekAvg)
 
-        val lowerAvg = if (lowerCount > 0) lowerSum / lowerCount else cheekAvg
-        val darkRatio = if (lowerCount > 0) lowerDarkCount.toDouble() / lowerCount else 0.0
-        val avgTexture = if (lowerCount > 0) lowerTextureSum / lowerCount else 0.0
+        val mustacheRaw = mustache.score
+        val beardRaw = beard.score
+        val rawHairScore = maxOf(lower.score, mustacheRaw * 0.96f, beardRaw * 0.98f).coerceIn(0f, 1f)
 
-        val contrastDrop = ((cheekAvg - lowerAvg) / cheekAvg).coerceIn(0.0, 1.0)
-        val rawHairScore = (darkRatio * 0.55 + contrastDrop * 0.35 + (avgTexture / 28.0).coerceAtMost(1.0) * 0.15)
-            .toFloat()
-            .coerceIn(0f, 1f)
-
+        val avgTexture = maxOf(lower.avgTexture, mustache.avgTexture, beard.avgTexture)
+        val contrastDrop = maxOf(lower.contrastDrop, mustache.contrastDrop, beard.contrastDrop)
         val shadowLikely = (lightingSkewed || (contrastDrop > 0.18 && avgTexture < 7.5)) && rawHairScore < 0.55f
+
+        val effectiveMustache = if (shadowLikely && mustacheRaw < 0.28f) 0f else mustacheRaw
+        val effectiveBeard = if (shadowLikely && beardRaw < 0.28f) 0f else beardRaw
         val effectiveHair = if (shadowLikely && rawHairScore < 0.25f) 0f else rawHairScore
+        val hasTrace = !shadowLikely && (
+            effectiveMustache >= TRACE_DETECT_THRESHOLD ||
+                effectiveBeard >= TRACE_DETECT_THRESHOLD ||
+                effectiveHair >= TRACE_DETECT_THRESHOLD
+            ) || rawHairScore >= 0.55f
 
         return FacialDetailReport(
             lowerFaceMaleCueScore = effectiveHair,
             lightingSkewed = lightingSkewed,
-            shadowLikely = shadowLikely
+            shadowLikely = shadowLikely,
+            mustacheTraceScore = effectiveMustache,
+            beardTraceScore = effectiveBeard,
+            hasAnyFacialHairTrace = hasTrace
         )
+    }
+
+    private data class ZoneStats(val score: Float, val avgTexture: Double, val contrastDrop: Double)
+
+    private fun measureZone(
+        pixels: IntArray,
+        xStart: Int,
+        xEnd: Int,
+        yStart: Int,
+        yEnd: Int,
+        cheekAvg: Double
+    ): ZoneStats {
+        var sum = 0.0
+        var darkCount = 0
+        var textureSum = 0.0
+        var count = 0
+        for (y in yStart until yEnd) {
+            val rowOffset = y * 128
+            for (x in xStart until xEnd) {
+                val cur = luma(pixels[rowOffset + x])
+                val prev = luma(pixels[rowOffset + (x - 1).coerceAtLeast(0)])
+                sum += cur
+                textureSum += abs(cur - prev)
+                if (cur < cheekAvg * 0.68) darkCount++
+                count++
+            }
+        }
+        if (count == 0) return ZoneStats(0f, 0.0, 0.0)
+        val avg = sum / count
+        val darkRatio = darkCount.toDouble() / count
+        val avgTexture = textureSum / count
+        val contrastDrop = ((cheekAvg - avg) / cheekAvg).coerceIn(0.0, 1.0)
+        val score = (darkRatio * 0.55 + contrastDrop * 0.35 + (avgTexture / 28.0).coerceAtMost(1.0) * 0.15)
+            .toFloat()
+            .coerceIn(0f, 1f)
+        return ZoneStats(score = score, avgTexture = avgTexture, contrastDrop = contrastDrop)
     }
 
     private fun luma(pixel: Int): Double {

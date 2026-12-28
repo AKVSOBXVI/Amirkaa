@@ -148,9 +148,29 @@ fun MediaStudioPanel(
     }
 
     val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) onPickVideoUri(uri)
+        if (uri != null) {
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()?.lowercase()
+            val pathLower = uri.toString().lowercase()
+            val isVideo = (mime != null && mime.startsWith("video/")) ||
+                pathLower.endsWith(".mp4") ||
+                pathLower.endsWith(".mkv") ||
+                pathLower.endsWith(".webm") ||
+                pathLower.endsWith(".mov") ||
+                pathLower.endsWith(".3gp")
+            if (isVideo) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                onPickVideoUri(uri)
+            } else {
+                onNotifyMessage("الملف المختار ليس فيديو — يرجى اختيار ملف MP4 أو MKV")
+            }
+        }
     }
 
     val cameraCaptureLauncher = rememberLauncherForActivityResult(
@@ -513,7 +533,7 @@ fun MediaStudioPanel(
                 Button(
                     onClick = {
                         videoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            arrayOf("video/mp4", "video/x-matroska", "video/webm", "video/*")
                         )
                     },
                     shape = RoundedCornerShape(50.dp),
@@ -529,7 +549,7 @@ fun MediaStudioPanel(
                     Icon(Icons.Outlined.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "اختيار فيديو",
+                        text = "فيديو MP4/MKV",
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

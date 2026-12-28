@@ -15,10 +15,12 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.components.ProtectedBrowserPanel
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LiveStreamBlurScreen
 import com.example.ui.screens.ProtectedAppsScreen
 import com.example.ui.screens.ProtectionShieldScreen
 import com.example.ui.screens.SettingsScreen
@@ -56,6 +59,7 @@ enum class AppTab(
     val testTag: String
 ) {
     HOME(R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
+    LIVE(R.string.nav_live, Icons.Filled.Videocam, Icons.Outlined.Videocam, "nav_live"),
     SHIELD(R.string.nav_shield, Icons.Filled.Shield, Icons.Outlined.Shield, "nav_shield"),
     APPS(R.string.nav_apps, Icons.Filled.Apps, Icons.Outlined.Apps, "nav_apps"),
     SETTINGS(R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
@@ -190,6 +194,10 @@ fun GhaddAlBasarApp(
                         onOpenShield = { currentTab = AppTab.SHIELD },
                         onOpenApps = { currentTab = AppTab.APPS },
                         onOpenSettings = { currentTab = AppTab.SETTINGS }
+                    )
+                    AppTab.LIVE -> LiveStreamBlurScreen(
+                        settings = settings,
+                        onNotifyMessage = viewModel::notifyStudioMessage
                     )
                     AppTab.SHIELD -> ProtectionShieldScreen(
                         settings = settings,

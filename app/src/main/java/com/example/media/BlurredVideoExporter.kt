@@ -105,9 +105,9 @@ object BlurredVideoExporter {
             val outW = evenDimension((orientedW * scale).roundToInt().coerceAtLeast(128))
             val outH = evenDimension((orientedH * scale).roundToInt().coerceAtLeast(128))
 
-            val fps = if (durationMs <= 12_000L) 15 else 12
-            val frameStepMs = (1_000L / fps).coerceAtLeast(40L)
-            val totalFrames = (durationMs / frameStepMs).toInt().coerceIn(1, 360)
+            val fps = if (durationMs <= 12_000L) 20 else 15
+            val frameStepMs = (1_000L / fps).coerceAtLeast(33L)
+            val totalFrames = (durationMs / frameStepMs).toInt().coerceIn(1, 480)
             val bitRate = (outW * outH * 4).coerceIn(800_000, 3_500_000)
 
             val format = MediaFormat.createVideoFormat(MIME_AVC, outW, outH).apply {
@@ -185,8 +185,8 @@ object BlurredVideoExporter {
 
             for (frameIdx in 0 until totalFrames) {
                 val tMs = (frameIdx * frameStepMs).coerceAtMost(durationMs)
-                val raw = retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                val raw = retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     ?: continue
                 val (groups, _) = interpolateVideoMasks(timeline, tMs)
                 val blurredFrame = if (groups.isNotEmpty()) {

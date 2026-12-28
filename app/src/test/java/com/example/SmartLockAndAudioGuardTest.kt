@@ -378,4 +378,77 @@ class SmartLockAndAudioGuardTest {
         assertTrue(SmartLockTracker.DEFAULT_MAX_MISS_FRAMES <= 4)
         assertTrue(com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator.DEFAULT_HOLD_TIMEOUT_MS <= 150L)
     }
+
+    @Test
+    fun `facial detail analyzer separates mustache and beard traces and enforces male priority on partial hair`() {
+        val pixels = IntArray(128 * 128) { Color.rgb(215, 178, 150) } // clean uniform warm skin
+        val cleanReport = com.example.ai.FacialDetailAnalyzer.analyze128x128Pixels(pixels)
+        assertFalse("Clean skin must not report facial hair trace", cleanReport.hasAnyFacialHairTrace)
+        assertTrue(cleanReport.lowerFaceMaleCueScore <= 0.08f)
+
+        // Add subtle dark mustache band over upper lip only (y in 74..86, x in 46..82).
+        for (y in 74..86) {
+            for (x in 46..82) {
+                pixels[y * 128 + x] = if ((x + y) % 2 == 0) Color.rgb(52, 42, 36) else Color.rgb(88, 70, 58)
+            }
+        }
+        val mustacheReport = com.example.ai.FacialDetailAnalyzer.analyze128x128Pixels(pixels)
+        assertTrue("Upper-lip mustache trace must be detected", mustacheReport.mustacheTraceScore >= 0.09f)
+        assertTrue(mustacheReport.hasAnyFacialHairTrace)
+
+        val neutralCues = FacialStructureCues(
+            faceAspectRatio = 1.24f,
+            jawToFaceWidthRatio = null,
+            chinSharpnessRatio = null,
+            browToEyeSpacingRatio = null,
+            landmarksAvailable = false
+        )
+        val malePartial = MaleAppearanceAuditor.audit(
+            cues = neutralCues,
+            facialHairScore = 0.14f,
+            modelMaleProbability = 0.45f,
+            shadowLikely = false
+        )
+        assertTrue("Partial facial hair trace (0.14) must confirm male priority", malePartial.hasFacialHairCue)
+        assertTrue(malePartial.isMatch)
+
+        val femaleBlocked = FemaleAppearanceAuditor.audit(
+            cues = neutralCues,
+            facialHairScore = 0.14f,
+            modelFemaleProbability = 0.96f
+        )
+        assertFalse("Partial facial hair trace (0.14) must reject female auditor", femaleBlocked.isMatch)
+        assertTrue(femaleBlocked.hasDenseFacialHair)
+    }
+
+    @Test
+    fun `skin tone haze sampling adapts to warm surrounding skin tone while keeping media mask uniform`() {
+        val warmSrc = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
+        Canvas(warmSrc).drawColor(Color.rgb(220, 172, 136))
+        val deepSrc = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
+        Canvas(deepSrc).drawColor(Color.rgb(112, 82, 64))
+
+        val warmSample = BlurRenderer.computeSkinToneHazeColor(warmSrc, 20, 20, 120, 120)
+        val deepSample = BlurRenderer.computeSkinToneHazeColor(deepSrc, 20, 20, 120, 120)
+        assertTrue(
+            "Warm surrounding skin tone must produce noticeably lighter/warmer haze than deep skin tone",
+            Color.red(warmSample) > Color.red(deepSample) + 12
+        )
+        warmSrc.recycle()
+        deepSrc.recycle()
+    }
+
+    @Test
+    fun `live stream blur service exposes distinct lens and render mode toggles`() {
+        val initialLens = com.example.service.LiveStreamBlurService.isFrontCameraFlow.value
+        com.example.service.LiveStreamBlurService.toggleCamera()
+        assertNotEquals(initialLens, com.example.service.LiveStreamBlurService.isFrontCameraFlow.value)
+        com.example.service.LiveStreamBlurService.toggleCamera()
+        assertEquals(initialLens, com.example.service.LiveStreamBlurService.isFrontCameraFlow.value)
+
+        com.example.service.LiveStreamBlurService.setRenderMode(BlurRenderMode.SHIELD_BOX)
+        assertEquals(BlurRenderMode.SHIELD_BOX, com.example.service.LiveStreamBlurService.renderModeFlow.value)
+        com.example.service.LiveStreamBlurService.setRenderMode(BlurRenderMode.MEDIATOR_CONTOUR)
+        assertEquals(BlurRenderMode.MEDIATOR_CONTOUR, com.example.service.LiveStreamBlurService.renderModeFlow.value)
+    }
 }

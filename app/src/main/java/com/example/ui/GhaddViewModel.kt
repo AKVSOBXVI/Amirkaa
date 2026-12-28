@@ -414,8 +414,8 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     retriever.setDataSource(context, uri)
                     val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                    val maxSamples = 36
-                    val stepMs = if (durationMs > 0L) (durationMs / (maxSamples - 1).coerceAtLeast(1)).coerceAtLeast(120L) else 200L
+                    val maxSamples = 48
+                    val stepMs = if (durationMs > 0L) (durationMs / (maxSamples - 1).coerceAtLeast(1)).coerceAtLeast(90L) else 150L
                     val sampleTimes = if (durationMs > 0L) {
                         (0 until maxSamples).map { i -> min(durationMs, i * stepMs) }.distinct()
                     } else {
@@ -446,7 +446,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                                 val gt = (g.bounds.top * bh).roundToInt().coerceIn(0, scaled.height - 1)
                                 val gr = (g.bounds.right * bw).roundToInt().coerceIn(gl + 1, scaled.width)
                                 val gb = (g.bounds.bottom * bh).roundToInt().coerceIn(gt + 1, scaled.height)
-                                colorMap[g.groupId] = BlurRenderer.computeUniformBrownGrayColor(
+                                colorMap[g.groupId] = BlurRenderer.computeSkinToneHazeColor(
                                     source = scaled,
                                     left = gl,
                                     top = gt,

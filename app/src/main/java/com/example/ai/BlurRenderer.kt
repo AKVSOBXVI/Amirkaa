@@ -199,6 +199,94 @@ object BlurRenderer {
     }
 
     /**
+     * Samples surrounding skin-tone pixels around the face perimeter (forehead, cheeks, temples)
+     * while rejecting very dark hair/eye/shadow outliers, then blends the live sampled skin tone
+     * with the warm hazy brownish-gray occlusion base so Media Mode stays natural and completely uniform.
+     */
+    fun computeSkinToneHazeColor(
+        source: Bitmap?,
+        left: Int,
+        top: Int,
+        safeW: Int,
+        safeH: Int,
+        grayscale: Boolean = false
+    ): Int {
+        var rOut = BASE_HAZE_R
+        var gOut = BASE_HAZE_G
+        var bOut = BASE_HAZE_B
+
+        if (source != null && !source.isRecycled && safeW >= 6 && safeH >= 6) {
+            val cl = left.coerceIn(0, (source.width - 1).coerceAtLeast(0))
+            val ct = top.coerceIn(0, (source.height - 1).coerceAtLeast(0))
+            val cw = safeW.coerceAtMost(source.width - cl)
+            val ch = safeH.coerceAtMost(source.height - ct)
+            if (cw >= 6 && ch >= 6) {
+                var sumR = 0f
+                var sumG = 0f
+                var sumB = 0f
+                var weightSum = 0f
+
+                // Sample cheek/temple ring and forehead band, skipping central dark eye/mouth core.
+                val ys = intArrayOf(
+                    ct + (ch * 0.14f).roundToInt(),
+                    ct + (ch * 0.22f).roundToInt(),
+                    ct + (ch * 0.44f).roundToInt(),
+                    ct + (ch * 0.56f).roundToInt(),
+                    ct + (ch * 0.68f).roundToInt()
+                )
+                val xs = intArrayOf(
+                    cl + (cw * 0.12f).roundToInt(),
+                    cl + (cw * 0.24f).roundToInt(),
+                    cl + (cw * 0.50f).roundToInt(),
+                    cl + (cw * 0.76f).roundToInt(),
+                    cl + (cw * 0.88f).roundToInt()
+                )
+                for (yi in ys.indices) {
+                    val y = ys[yi].coerceIn(0, source.height - 1)
+                    for (xi in xs.indices) {
+                        // Skip central mouth/nose/eye interior when below forehead band.
+                        if (yi >= 2 && xi == 2) continue
+                        val x = xs[xi].coerceIn(0, source.width - 1)
+                        val px = source.getPixel(x, y)
+                        val r = Color.red(px).toFloat()
+                        val g = Color.green(px).toFloat()
+                        val b = Color.blue(px).toFloat()
+                        val luma = 0.299f * r + 0.587f * g + 0.114f * b
+                        // Favor realistic mid/warm skin-tone pixels; de-weight very dark hair or blown highlights.
+                        if (luma in 48f..238f) {
+                            val warmthBonus = if (r >= g && g >= b * 0.88f) 1.6f else 0.7f
+                            sumR += r * warmthBonus
+                            sumG += g * warmthBonus
+                            sumB += b * warmthBonus
+                            weightSum += warmthBonus
+                        }
+                    }
+                }
+                if (weightSum > 0f) {
+                    val skinR = (sumR / weightSum).coerceIn(88f, 152f)
+                    val skinG = (sumG / weightSum).coerceIn(76f, 138f)
+                    val skinB = (sumB / weightSum).coerceIn(68f, 128f)
+                    // Blend live sampled surrounding skin tone (48%) with warm hazy base (52%)
+                    // so Media Mode harmonizes with skin tone without turning bright or flat plastic.
+                    rOut = skinR * 0.48f + BASE_HAZE_R * 0.52f
+                    gOut = skinG * 0.48f + BASE_HAZE_G * 0.52f
+                    bOut = skinB * 0.48f + BASE_HAZE_B * 0.52f
+                }
+            }
+        }
+
+        if (grayscale) {
+            val luma = (0.299f * rOut + 0.587f * gOut + 0.114f * bOut).roundToInt().coerceIn(0, 255)
+            return Color.rgb(luma, luma, luma)
+        }
+        return Color.rgb(
+            rOut.roundToInt().coerceIn(0, 255),
+            gOut.roundToInt().coerceIn(0, 255),
+            bOut.roundToInt().coerceIn(0, 255)
+        )
+    }
+
+    /**
      * Computes exact forehead-to-chin oval bounds for a single face while excluding hair,
      * background, and (when [excludeBeard] is true) the lower beard region below the jawline.
      */
@@ -564,10 +652,10 @@ object BlurRenderer {
             return
         }
 
-        // Media Mode (MEDIATOR_CONTOUR) -> organic/oval soft feathered uniform hazy brownish-gray mask
-        // matching facial contour tightly and excluding hair, beard, and background.
+        // Media Mode (MEDIATOR_CONTOUR) -> organic/oval soft feathered skin-tone-sampled hazy mask
+        // covering brows, eyes, nose, and mouth while leaving hair, beard, and background outside.
         if (style == BlurStyle.GAUSSIAN || style == BlurStyle.FROSTED_SOLID) {
-            val rgbColor = computeUniformBrownGrayColor(
+            val rgbColor = computeSkinToneHazeColor(
                 source = source,
                 left = left,
                 top = top,

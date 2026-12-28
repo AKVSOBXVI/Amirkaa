@@ -15,6 +15,7 @@
     <string name="action_safe_browser_desc">تصفح معزول مع إمكانية التقاط وحفظ الإطارات المموّهة محلياً</string>
     <string name="quick_actions_title">ابدأ الحماية الآن</string>
     <string name="nav_home">الرئيسية</string>
+    <string name="nav_live">البث</string>
     <string name="nav_studio">المعالج</string>
     <string name="nav_shield">الحماية</string>
     <string name="nav_apps">التطبيقات</string>
@@ -45,6 +46,11 @@
     <string name="audio_notif_mute">كتم الوسائط</string>
     <string name="audio_notif_unmute">إلغاء الكتم</string>
     <string name="audio_notif_stop">إيقاف الحارس</string>
+    <string name="live_notif_channel_name">كاميرا البث المباشر المموهة</string>
+    <string name="live_notif_channel_desc">إشعار تشغيل كاميرا التمويه المحلي للبث المباشر</string>
+    <string name="live_notif_title">البث المباشر المموه نشط</string>
+    <string name="live_notif_text">معالجة الكاميرا محلياً على جهازك فقط دون رفع بيانات</string>
+    <string name="live_notif_stop">إيقاف البث</string>
     <string name="pick_photo_btn">اختيار صورة</string>
     <string name="save_result_btn">حفظ في المعرض</string>
     <string name="share_result_btn">مشاركة</string>

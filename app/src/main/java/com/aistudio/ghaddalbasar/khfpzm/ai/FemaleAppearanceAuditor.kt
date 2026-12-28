@@ -159,8 +159,9 @@ object FemaleAppearanceAuditor {
             0f
         }
 
-        val clampedBoost = ((cueBoost.coerceAtMost(MAX_CUE_BOOST) + voiceBoost) * effectiveWeight)
-            .coerceAtMost(MAX_CUE_BOOST + MAX_VOICE_BOOST)
+        val cleanFacePriorityBoost = if (matched.isNotEmpty()) 0.04f else 0f
+        val clampedBoost = (((cueBoost.coerceAtMost(MAX_CUE_BOOST) + voiceBoost + cleanFacePriorityBoost) * effectiveWeight))
+            .coerceAtMost(MAX_CUE_BOOST + MAX_VOICE_BOOST + 0.04f)
 
         val baseProb = if (modelFemaleProbability != null && modelFemaleProbability.isFinite()) {
             modelFemaleProbability.coerceIn(0f, 1f)
