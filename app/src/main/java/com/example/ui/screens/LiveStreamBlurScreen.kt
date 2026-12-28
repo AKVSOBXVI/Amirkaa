@@ -180,8 +180,8 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
             val tilt = group.rollAngleDeg.coerceIn(-45f, 45f)
 
             if (snap.renderMode == BlurRenderMode.SHIELD_BOX || group.isMergedGroup) {
-                val padX = rectPx.width() * 0.12f
-                val padY = rectPx.height() * 0.12f
+                val padX = rectPx.width() * 0.11f
+                val padY = rectPx.height() * 0.16f
                 val boxRect = RectF(
                     (rectPx.left - padX).coerceIn(0f, vw),
                     (rectPx.top - padY).coerceIn(0f, vh),
@@ -189,8 +189,8 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
                     (rectPx.bottom + padY).coerceIn(0f, vh)
                 )
                 val featherPx = (min(boxRect.width(), boxRect.height()) * 0.14f).coerceIn(6f, 34f)
-                val corner = (min(boxRect.width(), boxRect.height()) * 0.22f).coerceIn(8f, 36f)
-                boxPaint.color = Color.argb(232, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                val corner = (min(boxRect.width(), boxRect.height()) * 0.26f).coerceIn(12f, 44f)
+                boxPaint.color = Color.argb(226, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
                 runCatching { boxPaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
                 if (abs(tilt) >= 1.5f && !group.isMergedGroup) {
                     canvas.save()
@@ -212,13 +212,13 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
                         )
                     }
                     if (pxPoints.size >= 3) {
-                        val featherPx = (min(oval.width(), oval.height()) * 0.13f).coerceIn(5f, 28f)
+                        val featherPx = (min(oval.width(), oval.height()) * 0.18f).coerceIn(7f, 38f)
                         BlurRenderer.buildSmoothClosedContourPath(
                             points = pxPoints,
                             centerX = oval.centerX(),
                             centerY = oval.centerY(),
-                            scaleX = 0.96f,
-                            scaleY = 0.98f,
+                            scaleX = 0.94f,
+                            scaleY = 0.96f,
                             outPath = contourPath
                         )
                         contourPaint.color = Color.argb(255, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
@@ -548,7 +548,7 @@ fun LiveStreamBlurScreen(
                                 grayscale = settings.grayscaleBlur
                             )
                         } else {
-                            BlurRenderer.computeUniformBrownGrayColor(
+                            BlurRenderer.computeShieldSilverGrayColor(
                                 source = frameBmp,
                                 left = gl,
                                 top = gt,

@@ -176,7 +176,7 @@ object FacialAppearanceAnalyzer {
     const val MAX_STRUCTURE_WEIGHT_ADJUSTMENT = 0.22f
     const val MAX_FACIAL_HAIR_ADJUSTMENT = 0.28f
     const val MAX_FEMALE_VOICE_ADJUSTMENT = 0.14f
-    private const val MIN_GENDER_MARGIN = 0.012f
+    private const val MIN_GENDER_MARGIN = 0.045f
 
     fun checkModelOutputOrientation(
         maleProb: Float,

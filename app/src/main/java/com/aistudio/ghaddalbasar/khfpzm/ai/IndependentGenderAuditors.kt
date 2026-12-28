@@ -17,6 +17,8 @@ import com.example.domain.model.PersonFilter
  */
 object IndependentGenderFilterResolver {
 
+    const val STRICT_SEPARATION_MARGIN = 0.08f
+
     fun shouldEmitForFilter(
         personFilter: PersonFilter,
         femaleAudit: FemaleAuditResult,
@@ -27,16 +29,18 @@ object IndependentGenderFilterResolver {
     ): Boolean {
         if (!hasValidRealTarget) return false
         if (isOverrideLingerieBody) return true
+        if (orientationInversionSuspected) return false
         return when (personFilter) {
             PersonFilter.WOMEN_ONLY ->
-                !orientationInversionSuspected &&
-                    femaleAudit.isMatch &&
+                femaleAudit.isMatch &&
                     !femaleAudit.hasDenseFacialHair &&
                     !maleAudit.hasFacialHairCue &&
-                    !(maleAudit.isMatch && maleAudit.maleScore >= femaleAudit.femaleScore)
-            PersonFilter.MEN_ONLY -> maleAudit.isMatch && !orientationInversionSuspected
+                    !(maleAudit.isMatch && maleAudit.maleScore + STRICT_SEPARATION_MARGIN >= femaleAudit.femaleScore)
+            PersonFilter.MEN_ONLY ->
+                maleAudit.hasFacialHairCue ||
+                    (maleAudit.isMatch && !(femaleAudit.isMatch && !femaleAudit.hasDenseFacialHair && femaleAudit.femaleScore >= maleAudit.maleScore + STRICT_SEPARATION_MARGIN))
             PersonFilter.WOMEN_AND_MEN ->
-                !orientationInversionSuspected && (femaleAudit.isMatch || maleAudit.isMatch)
+                femaleAudit.isMatch || maleAudit.isMatch || maleAudit.hasFacialHairCue
         }
     }
 
@@ -49,20 +53,27 @@ object IndependentGenderFilterResolver {
         PersonFilter.WOMEN_ONLY ->
             if (shouldEmitForFilter(PersonFilter.WOMEN_ONLY, femaleAudit, maleAudit, false, true, orientationInversionSuspected)) {
                 DetectedGender.FEMALE
-            } else if (maleAudit.isMatch || maleAudit.hasFacialHairCue) {
+            } else if (maleAudit.isMatch || maleAudit.hasFacialHairCue || femaleAudit.hasDenseFacialHair) {
                 DetectedGender.MALE
             } else {
                 DetectedGender.UNKNOWN
             }
         PersonFilter.MEN_ONLY ->
-            if (maleAudit.isMatch && !orientationInversionSuspected) DetectedGender.MALE else DetectedGender.UNKNOWN
+            if (shouldEmitForFilter(PersonFilter.MEN_ONLY, femaleAudit, maleAudit, false, true, orientationInversionSuspected)) {
+                DetectedGender.MALE
+            } else {
+                DetectedGender.UNKNOWN
+            }
         PersonFilter.WOMEN_AND_MEN -> when {
             orientationInversionSuspected -> DetectedGender.UNKNOWN
             maleAudit.hasFacialHairCue || femaleAudit.hasDenseFacialHair -> DetectedGender.MALE
             femaleAudit.isMatch && !maleAudit.isMatch -> DetectedGender.FEMALE
             maleAudit.isMatch && !femaleAudit.isMatch -> DetectedGender.MALE
-            femaleAudit.femaleScore > maleAudit.maleScore && femaleAudit.isMatch -> DetectedGender.FEMALE
-            maleAudit.maleScore > femaleAudit.femaleScore && maleAudit.isMatch -> DetectedGender.MALE
+            femaleAudit.isMatch && maleAudit.isMatch -> when {
+                femaleAudit.femaleScore >= maleAudit.maleScore + STRICT_SEPARATION_MARGIN -> DetectedGender.FEMALE
+                maleAudit.maleScore >= femaleAudit.femaleScore + STRICT_SEPARATION_MARGIN -> DetectedGender.MALE
+                else -> DetectedGender.UNKNOWN
+            }
             else -> DetectedGender.UNKNOWN
         }
     }

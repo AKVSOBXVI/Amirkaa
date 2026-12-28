@@ -275,13 +275,13 @@ class TrackedVideoMaskOverlayView(context: Context) : View(context) {
                     )
                 }
                 if (pxPoints.size >= 3) {
-                    val featherPx = (min(oval.width(), oval.height()) * 0.13f).coerceIn(5f, 30f)
+                    val featherPx = (min(oval.width(), oval.height()) * 0.18f).coerceIn(7f, 40f)
                     BlurRenderer.buildSmoothClosedContourPath(
                         points = pxPoints,
                         centerX = oval.centerX(),
                         centerY = oval.centerY(),
-                        scaleX = 0.96f,
-                        scaleY = 0.98f,
+                        scaleX = 0.94f,
+                        scaleY = 0.96f,
                         outPath = contourPath
                     )
                     contourPaint.color = Color.argb(255, Color.red(rgb), Color.green(rgb), Color.blue(rgb))

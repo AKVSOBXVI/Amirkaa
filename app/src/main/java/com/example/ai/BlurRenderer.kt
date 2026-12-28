@@ -41,6 +41,10 @@ object BlurRenderer {
     private const val BASE_HAZE_G = 111f
     private const val BASE_HAZE_B = 103f
 
+    private const val SHIELD_SILVER_R = 178f
+    private const val SHIELD_SILVER_G = 183f
+    private const val SHIELD_SILVER_B = 190f
+
     // Tight forehead-to-chin oval framing (excludes scalp hair, side hair, and background).
     const val OVAL_SIDE_EXPAND_RATIO = 0.03f
     const val OVAL_TOP_FOREHEAD_EXPAND_RATIO = 0.13f
@@ -266,15 +270,50 @@ object BlurRenderer {
                     val skinR = (sumR / weightSum).coerceIn(88f, 152f)
                     val skinG = (sumG / weightSum).coerceIn(76f, 138f)
                     val skinB = (sumB / weightSum).coerceIn(68f, 128f)
-                    // Blend live sampled surrounding skin tone (48%) with warm hazy base (52%)
-                    // so Media Mode harmonizes with skin tone without turning bright or flat plastic.
-                    rOut = skinR * 0.48f + BASE_HAZE_R * 0.52f
-                    gOut = skinG * 0.48f + BASE_HAZE_G * 0.52f
-                    bOut = skinB * 0.48f + BASE_HAZE_B * 0.52f
+                    // Blend surrounding skin tone + subtle ambient lighting shadow depth with warm earthy base.
+                    val avgSkinLuma = 0.299f * skinR + 0.587f * skinG + 0.114f * skinB
+                    val shadowTint = if (avgSkinLuma < 118f) 0.94f else 1.0f
+                    rOut = (skinR * 0.48f + BASE_HAZE_R * 0.52f) * shadowTint
+                    gOut = (skinG * 0.48f + BASE_HAZE_G * 0.52f) * shadowTint
+                    bOut = (skinB * 0.48f + BASE_HAZE_B * 0.52f) * shadowTint
                 }
             }
         }
 
+        if (grayscale) {
+            val luma = (0.299f * rOut + 0.587f * gOut + 0.114f * bOut).roundToInt().coerceIn(0, 255)
+            return Color.rgb(luma, luma, luma)
+        }
+        return Color.rgb(
+            rOut.roundToInt().coerceIn(0, 255),
+            gOut.roundToInt().coerceIn(0, 255),
+            bOut.roundToInt().coerceIn(0, 255)
+        )
+    }
+
+    /**
+     * Computes a cool silver-gray hazy tone for Shield Mode rounded-rectangle overlays,
+     * softly harmonized with the scene's clamped mean without flattening blurred detail.
+     */
+    fun computeShieldSilverGrayColor(
+        source: Bitmap?,
+        left: Int,
+        top: Int,
+        safeW: Int,
+        safeH: Int,
+        grayscale: Boolean = false
+    ): Int {
+        var rOut = SHIELD_SILVER_R
+        var gOut = SHIELD_SILVER_G
+        var bOut = SHIELD_SILVER_B
+        if (source != null && !source.isRecycled && safeW >= 4 && safeH >= 4) {
+            val baseSample = computeUniformBrownGrayColor(source, left, top, safeW, safeH, grayscale)
+            val mLuma = (0.299f * Color.red(baseSample) + 0.587f * Color.green(baseSample) + 0.114f * Color.blue(baseSample))
+                .coerceIn(112f, 204f)
+            rOut = SHIELD_SILVER_R * 0.72f + mLuma * 0.28f
+            gOut = SHIELD_SILVER_G * 0.72f + mLuma * 0.28f
+            bOut = SHIELD_SILVER_B * 0.72f + (mLuma + 4f).coerceAtMost(212f) * 0.28f
+        }
         if (grayscale) {
             val luma = (0.299f * rOut + 0.587f * gOut + 0.114f * bOut).roundToInt().coerceIn(0, 255)
             return Color.rgb(luma, luma, luma)
@@ -443,7 +482,7 @@ object BlurRenderer {
         grayscale: Boolean = false
     ): Bitmap? {
         val blurred = createNaturalGaussianPatch(source, left, top, safeW, safeH, intensity) ?: return null
-        val veilColor = computeUniformBrownGrayColor(source, left, top, safeW, safeH, grayscale)
+        val veilColor = computeShieldSilverGrayColor(source, left, top, safeW, safeH, grayscale)
         val c = Canvas(blurred)
         if (grayscale) {
             val cm = ColorMatrix().apply { setSaturation(0f) }
@@ -452,8 +491,25 @@ object BlurRenderer {
             c.drawBitmap(copy, 0f, 0f, paint)
             if (!copy.isRecycled) copy.recycle()
         }
-        val veilAlpha = (92 + (intensity.coerceIn(0.25f, 1.0f) * 56)).roundToInt().coerceIn(88, 152)
-        c.drawColor(Color.argb(veilAlpha, Color.red(veilColor), Color.green(veilColor), Color.blue(veilColor)))
+        val vr = Color.red(veilColor)
+        val vg = Color.green(veilColor)
+        val vb = Color.blue(veilColor)
+        val midAlpha = (92 + (intensity.coerceIn(0.25f, 1.0f) * 44)).roundToInt().coerceIn(88, 140)
+        val topAlpha = (midAlpha - 18).coerceIn(66, 122)
+        val botAlpha = (midAlpha + 12).coerceIn(96, 152)
+        val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = android.graphics.LinearGradient(
+                0f, 0f, 0f, blurred.height.toFloat(),
+                intArrayOf(
+                    Color.argb(topAlpha, vr, vg, vb),
+                    Color.argb(midAlpha, vr, vg, vb),
+                    Color.argb(botAlpha, vr, vg, vb)
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        c.drawRect(0f, 0f, blurred.width.toFloat(), blurred.height.toFloat(), gradPaint)
         return blurred
     }
 
@@ -587,7 +643,7 @@ object BlurRenderer {
         val featherPx = (min(safeW, safeH) * 0.14f).coerceIn(6f, 38f)
         val inset = featherPx * 0.90f
         val innerRect = RectF(inset, inset, safeW - inset, safeH - inset)
-        val corner = (min(innerRect.width(), innerRect.height()) * 0.22f).coerceIn(8f, 40f)
+        val corner = (min(innerRect.width(), innerRect.height()) * 0.26f).coerceIn(12f, 48f)
         val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             setStyle(Paint.Style.FILL)
@@ -772,9 +828,10 @@ object BlurRenderer {
         rollAngleDeg: Float,
         isMergedGroup: Boolean
     ): RectF? {
-        val padFactor = if (isMergedGroup) 0.14f else 0.10f
-        val padX = rect.width() * padFactor
-        val padY = rect.height() * padFactor
+        val padXFactor = if (isMergedGroup) 0.14f else 0.11f
+        val padYFactor = if (isMergedGroup) 0.16f else 0.14f
+        val padX = rect.width() * padXFactor
+        val padY = rect.height() * padYFactor
         val expanded = RectF(
             (rect.left - padX).coerceIn(0f, source.width.toFloat()),
             (rect.top - padY).coerceIn(0f, source.height.toFloat()),
@@ -832,14 +889,14 @@ object BlurRenderer {
             drawUniformHazyOval(canvas, clampOval, rollAngleDeg, rgbColor)
             return
         }
-        val featherPx = (min(clampOval.width(), clampOval.height()) * 0.13f).coerceIn(5f, 30f)
+        val featherPx = (min(clampOval.width(), clampOval.height()) * 0.18f).coerceIn(7f, 40f)
         val path = Path()
         buildSmoothClosedContourPath(
             points = pxPoints,
             centerX = clampOval.centerX(),
             centerY = clampOval.centerY(),
-            scaleX = 0.96f,
-            scaleY = 0.98f,
+            scaleX = 0.94f,
+            scaleY = 0.96f,
             outPath = path
         )
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -514,4 +514,93 @@ class SmartLockAndAudioGuardTest {
         com.example.service.LiveStreamBlurService.setFaceBlurEnabled(true)
         assertTrue(com.example.service.LiveStreamBlurService.faceBlurEnabledFlow.value)
     }
+
+    @Test
+    fun `strict decoupled gender resolver enforces 0_08f margin and routes facial hair to male`() {
+        val fem = com.aistudio.ghaddalbasar.khfpzm.ai.FemaleAuditResult(
+            isMatch = true,
+            femaleScore = 0.56f,
+            referenceCueScore = 0.10f,
+            matchedCueCount = 2,
+            matchedCues = listOf("elevated_arched_brow", "defined_lips"),
+            hasDenseFacialHair = false,
+            profileName = "FEMALE_REFERENCE_PROFILE",
+            decisionReason = "match"
+        )
+        val maleClose = com.aistudio.ghaddalbasar.khfpzm.ai.MaleAuditResult(
+            isMatch = true,
+            maleScore = 0.52f,
+            structuralCueScore = 0.06f,
+            matchedCueCount = 1,
+            matchedCues = listOf("wide_straight_jaw"),
+            hasFacialHairCue = false,
+            profileName = "MALE_REFERENCE_PROFILE",
+            decisionReason = "match"
+        )
+        // Margin is only 0.04 (< 0.08) -> must NOT ambiguously emit WOMEN_ONLY or flip label.
+        assertFalse(
+            com.aistudio.ghaddalbasar.khfpzm.ai.IndependentGenderFilterResolver.shouldEmitForFilter(
+                personFilter = com.example.domain.model.PersonFilter.WOMEN_ONLY,
+                femaleAudit = fem,
+                maleAudit = maleClose,
+                isOverrideLingerieBody = false
+            )
+        )
+        assertEquals(
+            com.example.domain.model.DetectedGender.UNKNOWN,
+            com.aistudio.ghaddalbasar.khfpzm.ai.IndependentGenderFilterResolver.resolveGenderLabel(
+                personFilter = com.example.domain.model.PersonFilter.WOMEN_AND_MEN,
+                femaleAudit = fem,
+                maleAudit = maleClose
+            )
+        )
+
+        // Confirmed clear female margin (>= 0.08) with no facial hair -> WOMEN_ONLY passes.
+        val femStrong = fem.copy(femaleScore = 0.72f)
+        assertTrue(
+            com.aistudio.ghaddalbasar.khfpzm.ai.IndependentGenderFilterResolver.shouldEmitForFilter(
+                personFilter = com.example.domain.model.PersonFilter.WOMEN_ONLY,
+                femaleAudit = femStrong,
+                maleAudit = maleClose,
+                isOverrideLingerieBody = false
+            )
+        )
+
+        // Any facial hair cue strictly routes to MALE even if female score is high.
+        val maleHair = maleClose.copy(hasFacialHairCue = true)
+        assertTrue(
+            com.aistudio.ghaddalbasar.khfpzm.ai.IndependentGenderFilterResolver.shouldEmitForFilter(
+                personFilter = com.example.domain.model.PersonFilter.MEN_ONLY,
+                femaleAudit = femStrong,
+                maleAudit = maleHair,
+                isOverrideLingerieBody = false
+            )
+        )
+        assertFalse(
+            com.aistudio.ghaddalbasar.khfpzm.ai.IndependentGenderFilterResolver.shouldEmitForFilter(
+                personFilter = com.example.domain.model.PersonFilter.WOMEN_ONLY,
+                femaleAudit = femStrong,
+                maleAudit = maleHair,
+                isOverrideLingerieBody = false
+            )
+        )
+    }
+
+    @Test
+    fun `shield silver gray haze differs clearly from warm earthy media mode skin tone`() {
+        val src = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
+        Canvas(src).drawColor(Color.rgb(205, 165, 135))
+        val shieldColor = BlurRenderer.computeShieldSilverGrayColor(src, 20, 20, 120, 120)
+        val mediaColor = BlurRenderer.computeSkinToneHazeColor(src, 20, 20, 120, 120)
+
+        assertTrue(
+            "Shield Mode must use a cooler/brighter silver-gray tint than warm earthy Media Mode",
+            Color.blue(shieldColor) >= Color.red(shieldColor) && Color.blue(shieldColor) > Color.blue(mediaColor) + 30
+        )
+        assertTrue(
+            "Media Mode must stay warm earthy (r >= g >= b)",
+            Color.red(mediaColor) >= Color.green(mediaColor) && Color.green(mediaColor) >= Color.blue(mediaColor)
+        )
+        src.recycle()
+    }
 }
