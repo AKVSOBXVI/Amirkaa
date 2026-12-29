@@ -73,3 +73,57 @@ class ScreenReadAuditCadenceController(
     }
 }
 
+/**
+ * Prevents Shield Mode flicker/blinking during `1800ms` screen-read deep-audit cycles:
+ * holds the active locked target(s) across transient single-frame detector drops and releases
+ * them ONLY after [confirmMissAudits] consecutive deep audits confirm actual disappearance
+ * (or immediately on [reset]).
+ */
+class HoldLockAbsenceController(
+    val confirmMissAudits: Int = DEFAULT_CONFIRM_MISS_AUDITS
+) {
+    private val consecutiveMissById = HashMap<String, Int>()
+
+    /**
+     * Given the IDs freshly confirmed by the latest deep audit and the previously locked IDs,
+     * returns the set of track IDs that should remain held (kept alive) right now.
+     */
+    fun resolveRetainedIds(
+        freshlySeenIds: Set<String>,
+        previouslyHeldIds: Set<String>
+    ): Set<String> {
+        val retained = LinkedHashSet<String>(freshlySeenIds.size + previouslyHeldIds.size)
+        for (id in freshlySeenIds) {
+            consecutiveMissById.remove(id)
+            retained.add(id)
+        }
+        val threshold = confirmMissAudits.coerceAtLeast(1)
+        for (id in previouslyHeldIds) {
+            if (id in freshlySeenIds) continue
+            val misses = (consecutiveMissById[id] ?: 0) + 1
+            if (misses < threshold) {
+                consecutiveMissById[id] = misses
+                retained.add(id)
+            } else {
+                consecutiveMissById.remove(id)
+            }
+        }
+        // Clean up any stale keys no longer held or seen.
+        val iter = consecutiveMissById.keys.iterator()
+        while (iter.hasNext()) {
+            val k = iter.next()
+            if (k !in retained) iter.remove()
+        }
+        return retained
+    }
+
+    fun consecutiveMissesFor(trackId: String): Int = consecutiveMissById[trackId] ?: 0
+
+    fun reset() {
+        consecutiveMissById.clear()
+    }
+
+    companion object {
+        const val DEFAULT_CONFIRM_MISS_AUDITS = 2
+    }
+}

@@ -1,17 +1,30 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -19,6 +32,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -54,8 +71,26 @@ fun SettingsScreen(
     onAudioActionModeChange: (AudioActionMode) -> Unit = {},
     onAudioVibrateChange: (Boolean) -> Unit = {},
     onFemaleThresholdChange: (Float) -> Unit = {},
-    onMaleThresholdChange: (Float) -> Unit = {}
+    onMaleThresholdChange: (Float) -> Unit = {},
+    onExportProfile: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
+    onImportProfile: (Uri, (String) -> Unit) -> Unit = { _, _ -> }
 ) {
+    var backupStatus by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            onExportProfile(uri) { msg -> backupStatus = msg }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportProfile(uri) { msg -> backupStatus = msg }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -269,6 +304,52 @@ fun SettingsScreen(
                         uncheckedBorderColor = MaterialTheme.colorScheme.outline
                     ),
                     modifier = Modifier.testTag("settings_audio_vibrate_switch")
+                )
+            }
+        }
+
+        SettingCard(title = "حفظ واستعادة الإعدادات (JSON محلي)") {
+            Text(
+                text = "صدّر التطبيقات المفعّلة وأوضاع الدرع والوسيط وعتبات المدققين إلى ملف JSON محلي لاستعادتها فوراً بعد تثبيت أي إصدار جديد.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = { exportLauncher.launch("ghadd_al_basar_profile.json") },
+                    shape = RoundedCornerShape(50.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("settings_export_json_btn")
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("تصدير JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    shape = RoundedCornerShape(50.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("settings_import_json_btn")
+                ) {
+                    Icon(Icons.Outlined.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("استيراد JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            backupStatus?.let { status ->
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("settings_backup_status")
                 )
             }
         }

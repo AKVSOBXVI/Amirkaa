@@ -131,7 +131,8 @@ object BlurRenderer {
                 isMergedGroup = group.isMergedGroup,
                 rollAngleDeg = group.rollAngleDeg,
                 isSmartLocked = group.isSmartLocked,
-                excludeBeard = group.excludeBeard
+                excludeBeard = group.excludeBeard,
+                isFullBody = group.isFullBody || group.isOverrideLingerieBody
             )
         }
         return result
@@ -370,6 +371,31 @@ object BlurRenderer {
         val b = (faceRect.bottom + bottomPad).coerceIn(t + 2f, maxHeight)
         return RectF(l, t, r, b)
     }
+
+    /**
+     * Computes a wide, soft graduated full-body Shield Mode blur region covering head-to-toe
+     * body bounds cleanly without clipping or excessive face-style top expansion.
+     */
+    fun computeShieldFullBodyBox(
+        bodyRect: RectF,
+        maxWidth: Float,
+        maxHeight: Float
+    ): RectF {
+        val bw = bodyRect.width()
+        val bh = bodyRect.height()
+        val sidePad = bw * FULL_BODY_SIDE_EXPAND_RATIO
+        val topPad = bh * FULL_BODY_TOP_EXPAND_RATIO
+        val bottomPad = bh * FULL_BODY_BOTTOM_EXPAND_RATIO
+        val l = (bodyRect.left - sidePad).coerceIn(0f, maxWidth)
+        val t = (bodyRect.top - topPad).coerceIn(0f, maxHeight)
+        val r = (bodyRect.right + sidePad).coerceIn(l + 2f, maxWidth)
+        val b = (bodyRect.bottom + bottomPad).coerceIn(t + 2f, maxHeight)
+        return RectF(l, t, r, b)
+    }
+
+    const val FULL_BODY_SIDE_EXPAND_RATIO = 0.08f
+    const val FULL_BODY_TOP_EXPAND_RATIO = 0.06f
+    const val FULL_BODY_BOTTOM_EXPAND_RATIO = 0.04f
 
     /**
      * Builds a smooth feathered unit-circle [RadialGradient] transformed to cover [ovalRect]
@@ -707,7 +733,8 @@ object BlurRenderer {
         isMergedGroup: Boolean,
         rollAngleDeg: Float = 0f,
         isSmartLocked: Boolean = false,
-        excludeBeard: Boolean = false
+        excludeBeard: Boolean = false,
+        isFullBody: Boolean = false
     ) {
         val left = rect.left.roundToInt().coerceIn(0, (source.width - 1).coerceAtLeast(0))
         val top = rect.top.roundToInt().coerceIn(0, (source.height - 1).coerceAtLeast(0))
@@ -717,7 +744,7 @@ object BlurRenderer {
 
         // Smart Lock & Shield Mode -> soft natural hazy blurred rounded rectangle/square (NOT solid flat color!).
         if ((style == BlurStyle.GAUSSIAN || style == BlurStyle.FROSTED_SOLID) &&
-            (isSmartLocked || renderMode == BlurRenderMode.SHIELD_BOX || isMergedGroup)
+            (isSmartLocked || renderMode == BlurRenderMode.SHIELD_BOX || isMergedGroup || isFullBody)
         ) {
             val boxRect = drawNaturalHazySoftBox(
                 canvas = canvas,
@@ -726,7 +753,8 @@ object BlurRenderer {
                 intensity = intensity,
                 grayscale = grayscale,
                 rollAngleDeg = rollAngleDeg,
-                isMergedGroup = isMergedGroup
+                isMergedGroup = isMergedGroup,
+                isFullBody = isFullBody
             )
             if ((isSmartLocked || (renderMode == BlurRenderMode.SHIELD_BOX && !isMergedGroup)) && boxRect != null) {
                 drawSmartLockChrome(canvas, boxRect, rollAngleDeg)
@@ -852,14 +880,23 @@ object BlurRenderer {
         intensity: Float,
         grayscale: Boolean,
         rollAngleDeg: Float,
-        isMergedGroup: Boolean
+        isMergedGroup: Boolean,
+        isFullBody: Boolean = false
     ): RectF? {
-        val expanded = computeShieldFaceAndHairBox(
-            faceRect = rect,
-            maxWidth = source.width.toFloat(),
-            maxHeight = source.height.toFloat(),
-            isMergedGroup = isMergedGroup
-        )
+        val expanded = if (isFullBody) {
+            computeShieldFullBodyBox(
+                bodyRect = rect,
+                maxWidth = source.width.toFloat(),
+                maxHeight = source.height.toFloat()
+            )
+        } else {
+            computeShieldFaceAndHairBox(
+                faceRect = rect,
+                maxWidth = source.width.toFloat(),
+                maxHeight = source.height.toFloat(),
+                isMergedGroup = isMergedGroup
+            )
+        }
         val eLeft = expanded.left.roundToInt().coerceIn(0, (source.width - 1).coerceAtLeast(0))
         val eTop = expanded.top.roundToInt().coerceIn(0, (source.height - 1).coerceAtLeast(0))
         val safeW = expanded.width().roundToInt().coerceAtLeast(2).coerceAtMost(source.width - eLeft)

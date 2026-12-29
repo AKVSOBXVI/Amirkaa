@@ -167,6 +167,30 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun applyImportedProfile(profile: GhaddSettingsProfile) {
+        context.ghaddSettingsDataStore.edit { prefs ->
+            prefs[KEY_PERSON_FILTER] = profile.personFilter.name
+            prefs[KEY_BLUR_TARGET] = profile.blurTarget.name
+            prefs[KEY_BLUR_STYLE] = profile.blurStyle.name
+            prefs[KEY_BLUR_INTENSITY] = profile.blurIntensity.coerceIn(0.25f, 1.0f)
+            prefs[KEY_GRAYSCALE] = profile.grayscaleBlur
+            prefs[KEY_POWER_PROFILE] = profile.powerProfile.name
+            prefs[KEY_TRACK_INDICATOR] = profile.showTrackingIndicator
+            prefs[KEY_AUTO_SHIELD] = profile.autoShieldEnabled
+            prefs[KEY_PROTECTED_PKGS] = profile.protectedPackages
+            prefs[KEY_CLONED_APP_IDS] = profile.clonedAppIds
+            prefs[KEY_SMART_LOCK_ENABLED] = profile.smartLockEnabled
+            prefs[KEY_SMART_LOCK_BLUR_OTHERS] = profile.smartLockBlurOthers
+            prefs[KEY_AUDIO_GUARD_ENABLED] = profile.audioGuardEnabled
+            prefs[KEY_AUDIO_SENSITIVITY] = profile.audioSensitivity.name
+            prefs[KEY_AUDIO_ACTION_MODE] = profile.audioActionMode.name
+            prefs[KEY_AUDIO_VIBRATE] = profile.audioVibrateOnAlert
+            prefs[KEY_FEMALE_AUDIT_THRESHOLD] = profile.femaleAuditThreshold.coerceIn(0.35f, 0.75f)
+            prefs[KEY_MALE_AUDIT_THRESHOLD] = profile.maleAuditThreshold.coerceIn(0.35f, 0.75f)
+            prefs[KEY_LIVE_PERMITTED_APPS] = profile.liveStreamPermittedApps
+        }
+    }
+
     companion object {
         private val KEY_PERSON_FILTER = stringPreferencesKey("person_filter")
         private val KEY_BLUR_TARGET = stringPreferencesKey("blur_target")

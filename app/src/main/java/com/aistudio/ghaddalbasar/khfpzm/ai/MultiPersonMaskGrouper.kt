@@ -37,7 +37,8 @@ data class GroupedBlurRegion(
     val velocityW: Float = 0f,
     val velocityH: Float = 0f,
     val isSmartLocked: Boolean = false,
-    val excludeBeard: Boolean = false
+    val excludeBeard: Boolean = false,
+    val isFullBody: Boolean = false
 )
 
 /**
@@ -72,7 +73,8 @@ object MultiPersonMaskGrouper {
                     velocityY = m.velocityY,
                     rollAngleDeg = m.headEulerAngleZ,
                     yawAngleDeg = m.headEulerAngleY,
-                    excludeBeard = m.beardMustacheScore > 0.12f
+                    excludeBeard = m.beardMustacheScore > 0.12f,
+                    isFullBody = m.isOverrideLingerieBody || m.blurMode == com.aistudio.ghaddalbasar.khfpzm.audit.BlurMode.BODY
                 )
             )
         }
@@ -120,7 +122,8 @@ object MultiPersonMaskGrouper {
                 velocityY = if (allStatic) 0f else sumVy / members.size,
                 rollAngleDeg = if (single) members[0].headEulerAngleZ else sumRoll / members.size,
                 yawAngleDeg = if (single) members[0].headEulerAngleY else sumYaw / members.size,
-                excludeBeard = single && members[0].beardMustacheScore > 0.12f
+                excludeBeard = single && members[0].beardMustacheScore > 0.12f,
+                isFullBody = hasOverride || members.any { it.blurMode == com.aistudio.ghaddalbasar.khfpzm.audit.BlurMode.BODY }
             )
         }
     }

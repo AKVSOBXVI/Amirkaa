@@ -206,6 +206,62 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun exportSettingsProfileToUri(uri: Uri, onStatus: (String) -> Unit) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val profile = com.example.data.GhaddSettingsProfile.fromAppSettings(
+                        settings = settings.value,
+                        appVersionName = com.example.BuildConfig.VERSION_NAME,
+                        liveFaceBlurEnabled = com.example.service.LiveStreamBlurService.faceBlurEnabledFlow.value,
+                        liveRenderMode = com.example.service.LiveStreamBlurService.renderModeFlow.value
+                    )
+                    val encoded = com.example.data.SettingsBackupManager.encodeProfile(profile)
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("تعذر فتح ملف التصدير")
+                    stream.use { out ->
+                        out.write(encoded.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+            }
+            onStatus(
+                if (result.isSuccess) {
+                    "تم تصدير ملف الإعدادات (JSON) بنجاح"
+                } else {
+                    "تعذر تصدير الإعدادات: ${result.exceptionOrNull()?.message ?: "خطأ غير معروف"}"
+                }
+            )
+        }
+    }
+
+    fun importSettingsProfileFromUri(uri: Uri, onStatus: (String) -> Unit) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val parsedResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: error("تعذر قراءة ملف الإعدادات")
+                    val raw = stream.use { it.readBytes().toString(Charsets.UTF_8) }
+                    com.example.data.SettingsBackupManager.decodeProfile(raw).getOrThrow()
+                }
+            }
+            val profile = parsedResult.getOrNull()
+            if (profile == null) {
+                onStatus("تعذر استيراد الملف: ${parsedResult.exceptionOrNull()?.message ?: "صيغة غير صالحة"}")
+                return@launch
+            }
+            settingsRepository.applyImportedProfile(profile)
+            com.example.service.LiveStreamBlurService.syncPermittedApps(profile.liveStreamPermittedApps)
+            com.example.service.LiveStreamBlurService.setFaceBlurEnabled(profile.liveFaceBlurEnabled)
+            com.example.service.LiveStreamBlurService.setRenderMode(profile.liveRenderMode)
+            onStatus(
+                "تم استيراد الإعدادات بنجاح (${profile.protectedPackages.size} تطبيق محمي • ${profile.liveStreamPermittedApps.size} تطبيق بث)"
+            )
+        }
+    }
+
     fun toggleStudioSmartLockAt(normX: Float, normY: Float) {
         val cur = _studioState.value
         val masks = cur.detectedMasks

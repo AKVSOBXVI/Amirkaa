@@ -229,7 +229,9 @@ fun GhaddAlBasarApp(
                         onAudioActionModeChange = viewModel::setAudioActionMode,
                         onAudioVibrateChange = viewModel::setAudioVibrate,
                         onFemaleThresholdChange = viewModel::setFemaleAuditThreshold,
-                        onMaleThresholdChange = viewModel::setMaleAuditThreshold
+                        onMaleThresholdChange = viewModel::setMaleAuditThreshold,
+                        onExportProfile = viewModel::exportSettingsProfileToUri,
+                        onImportProfile = viewModel::importSettingsProfileFromUri
                     )
                 }
             }

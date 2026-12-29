@@ -103,6 +103,8 @@ class ScreenShieldService : Service() {
     private val aiFaceGuard = AiFaceGuard()
     private val opticalFlow = com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker()
     private val auditCadence = com.example.shared.ScreenReadAuditCadenceController()
+    private val holdLockAbsence = com.example.shared.HoldLockAbsenceController()
+    private val activeFullBodyById = ConcurrentHashMap<String, Boolean>()
     @Volatile
     private var lastVerifiedMasks: List<FocusedBlurMask> = emptyList()
     private val adaptiveResolution = AdaptiveResolutionController(baseWidth = 960, minWidth = 384)
@@ -147,6 +149,9 @@ class ScreenShieldService : Service() {
                 _statusFlow.value = if (isPaused) ScreenShieldStatus.PAUSED else ScreenShieldStatus.RUNNING
                 if (isPaused) {
                     coordinators.clear()
+                    activeFullBodyById.clear()
+                    holdLockAbsence.reset()
+                    lastVerifiedMasks = emptyList()
                     mainHandler.post { overlayView?.clearMasks() }
                 }
                 updateNotification()
@@ -358,11 +363,24 @@ class ScreenShieldService : Service() {
                                 maleAuditThreshold = currentSettings.maleAuditThreshold
                             )
                         }.getOrNull() ?: return@launch
-                        val seenIds = result.masks.map { it.trackingId.toString() }.toSet()
-                        auditCadence.pruneMissingTracks(seenIds)
-                        auditCadence.recordDeepAudit(startMs, seenIds)
-                        lastVerifiedMasks = result.masks
-                        result.masks
+                        val freshMasks = result.masks
+                        val freshlySeenIds = freshMasks.map { it.trackingId.toString() }.toSet()
+                        val previousById = lastVerifiedMasks.associateBy { it.trackingId.toString() }
+                        val retainedIds = holdLockAbsence.resolveRetainedIds(
+                            freshlySeenIds = freshlySeenIds,
+                            previouslyHeldIds = previousById.keys
+                        )
+                        val mergedMasks = ArrayList<FocusedBlurMask>(retainedIds.size)
+                        mergedMasks.addAll(freshMasks)
+                        for (heldId in retainedIds) {
+                            if (heldId !in freshlySeenIds) {
+                                previousById[heldId]?.let { mergedMasks.add(it) }
+                            }
+                        }
+                        auditCadence.pruneMissingTracks(retainedIds)
+                        auditCadence.recordDeepAudit(startMs, retainedIds)
+                        lastVerifiedMasks = mergedMasks
+                        mergedMasks
                     } else {
                         // Fast zero-delay optical-flow shift between 1800ms background deep audits.
                         val shifted = lastVerifiedMasks.map { m ->
@@ -438,8 +456,12 @@ class ScreenShieldService : Service() {
                     beardMustacheScore = mask.beardMustacheScore
                 )
             )
-            val coord = coordinators.getOrPut(tid) { SingleLayerBlurCoordinator() }
+            val coord = coordinators.getOrPut(tid) {
+                SingleLayerBlurCoordinator(holdTimeoutMs = HOLD_LOCK_TIMEOUT_MS)
+            }
             activeOverrideById[tid] = mask.isOverrideLingerieBody
+            activeFullBodyById[tid] = mask.isOverrideLingerieBody ||
+                mask.blurMode == com.aistudio.ghaddalbasar.khfpzm.audit.BlurMode.BODY
             val frame = coord.step(
                 trackId = tid,
                 detectedBounds = mask.targetNormBounds,
@@ -468,6 +490,7 @@ class ScreenShieldService : Service() {
             } else {
                 it.remove()
                 activeOverrideById.remove(tid)
+                activeFullBodyById.remove(tid)
             }
         }
 
@@ -521,16 +544,23 @@ class ScreenShieldService : Service() {
                     yawAngleDeg = lockedFrame.yawAngleDeg,
                     velocityW = lockedFrame.velocityW,
                     velocityH = lockedFrame.velocityH,
-                    isSmartLocked = true
+                    isSmartLocked = true,
+                    isFullBody = lockedFrame.isOverrideLingerieBody || activeFullBodyById[lockedFrame.trackId] == true
                 )
-                otherGroups + lockedGroup
+                otherGroups.map { g ->
+                    g.copy(isFullBody = g.isFullBody || g.memberIds.any { activeFullBodyById[it] == true })
+                } + lockedGroup
             } else {
-                otherGroups
+                otherGroups.map { g ->
+                    g.copy(isFullBody = g.isFullBody || g.memberIds.any { activeFullBodyById[it] == true })
+                }
             }
         } else {
             _lockedTrackIdFlow.value = null
             _smartLockStateFlow.value = SmartLockState.UNLOCKED
-            groupedRegions = MultiPersonMaskGrouper.groupSingleLayerFrames(repairedFrames)
+            groupedRegions = MultiPersonMaskGrouper.groupSingleLayerFrames(repairedFrames).map { g ->
+                g.copy(isFullBody = g.isFullBody || g.memberIds.any { activeFullBodyById[it] == true })
+            }
         }
 
         // Compute natural feathered hazy box bitmaps (for Shield Mode / Smart Lock) & uniform color off the UI thread.
@@ -557,12 +587,20 @@ class ScreenShieldService : Service() {
             )
             val needsBoxPatch = hasSource && (group.isSmartLocked || activeRenderMode == BlurRenderMode.SHIELD_BOX || group.isMergedGroup)
             if (needsBoxPatch && currentSettings.blurStyle != BlurStyle.SOLID_BLACK && currentSettings.blurStyle != BlurStyle.SOLID_GRAY) {
-                val expanded = BlurRenderer.computeShieldFaceAndHairBox(
-                    faceRect = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()),
-                    maxWidth = sourceBitmap.width.toFloat(),
-                    maxHeight = sourceBitmap.height.toFloat(),
-                    isMergedGroup = group.isMergedGroup
-                )
+                val expanded = if (group.isFullBody || group.isOverrideLingerieBody) {
+                    BlurRenderer.computeShieldFullBodyBox(
+                        bodyRect = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()),
+                        maxWidth = sourceBitmap.width.toFloat(),
+                        maxHeight = sourceBitmap.height.toFloat()
+                    )
+                } else {
+                    BlurRenderer.computeShieldFaceAndHairBox(
+                        faceRect = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()),
+                        maxWidth = sourceBitmap.width.toFloat(),
+                        maxHeight = sourceBitmap.height.toFloat(),
+                        isMergedGroup = group.isMergedGroup
+                    )
+                }
                 val pl = expanded.left.roundToInt().coerceIn(0, sourceBitmap.width - 1)
                 val pt = expanded.top.roundToInt().coerceIn(0, sourceBitmap.height - 1)
                 val pw = expanded.width().roundToInt().coerceAtLeast(2).coerceAtMost(sourceBitmap.width - pl)
@@ -653,9 +691,11 @@ class ScreenShieldService : Service() {
         stopProjection()
         coordinators.clear()
         activeOverrideById.clear()
+        activeFullBodyById.clear()
         aiFaceGuard.reset()
         opticalFlow.reset()
         auditCadence.reset()
+        holdLockAbsence.reset()
         lastVerifiedMasks = emptyList()
         adaptiveResolution.reset()
         detector?.resetTrackingState()
@@ -752,6 +792,7 @@ class ScreenShieldService : Service() {
         const val EXTRA_RENDER_MODE = "extra_render_mode"
         private const val CHANNEL_ID = "ghadd_shield_channel"
         private const val NOTIFICATION_ID = 4401
+        private const val HOLD_LOCK_TIMEOUT_MS = 2100L
 
         private val _statusFlow = MutableStateFlow(ScreenShieldStatus.STOPPED)
         val statusFlow: StateFlow<ScreenShieldStatus> = _statusFlow.asStateFlow()
@@ -929,12 +970,20 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                 val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
                 BlurRenderer.drawUniformHazyOval(canvas, oval, tiltDeg, rgbColor, ovalPaint)
             } else {
-                val expandedBox = BlurRenderer.computeShieldFaceAndHairBox(
-                    faceRect = faceRectPx,
-                    maxWidth = vw,
-                    maxHeight = vh,
-                    isMergedGroup = group.isMergedGroup
-                )
+                val expandedBox = if (group.isFullBody || group.isOverrideLingerieBody) {
+                    BlurRenderer.computeShieldFullBodyBox(
+                        bodyRect = faceRectPx,
+                        maxWidth = vw,
+                        maxHeight = vh
+                    )
+                } else {
+                    BlurRenderer.computeShieldFaceAndHairBox(
+                        faceRect = faceRectPx,
+                        maxWidth = vw,
+                        maxHeight = vh,
+                        isMergedGroup = group.isMergedGroup
+                    )
+                }
                 drawRect.set(expandedBox)
                 val corner = (minOf(drawRect.width(), drawRect.height()) * 0.20f).coerceIn(12f, 44f)
                 val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.15f).coerceIn(6f, 40f)
@@ -987,6 +1036,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
     }
 
     companion object {
-        private const val OVERLAY_TTL_MS = 180L
+        // Must exceed the 1800ms deep-audit cadence so Hold-Lock masks never blink between reads.
+        private const val OVERLAY_TTL_MS = 2400L
     }
 }

@@ -722,4 +722,104 @@ class SmartLockAndAudioGuardTest {
         cadence.pruneMissingTracks(emptySet())
         assertTrue(cadence.shouldRunDeepAudit(nowMs = 200L, activeTrackIds = listOf("1")))
     }
+
+    @Test
+    fun `hold lock retains target across single missed 1800ms audit and drops after confirmed absence`() {
+        val hold = com.example.shared.HoldLockAbsenceController(confirmMissAudits = 2)
+
+        // Frame 1: target "7" is seen.
+        assertEquals(setOf("7"), hold.resolveRetainedIds(setOf("7"), emptySet()))
+        assertEquals(0, hold.consecutiveMissesFor("7"))
+
+        // Audit 2: transient detector miss -> target "7" MUST stay held (zero blinking).
+        assertEquals(setOf("7"), hold.resolveRetainedIds(emptySet(), setOf("7")))
+        assertEquals(1, hold.consecutiveMissesFor("7"))
+
+        // Audit 3: if re-seen, miss counter resets cleanly.
+        assertEquals(setOf("7"), hold.resolveRetainedIds(setOf("7"), setOf("7")))
+        assertEquals(0, hold.consecutiveMissesFor("7"))
+
+        // Audits 4 & 5: two consecutive misses confirm actual departure -> lock released.
+        assertEquals(setOf("7"), hold.resolveRetainedIds(emptySet(), setOf("7")))
+        assertEquals(emptySet<String>(), hold.resolveRetainedIds(emptySet(), setOf("7")))
+    }
+
+    @Test
+    fun `shield full body box expands proportionally for head to toe coverage without clipping`() {
+        val body = RectF(100f, 80f, 220f, 360f)
+        val expanded = BlurRenderer.computeShieldFullBodyBox(body, maxWidth = 400f, maxHeight = 400f)
+
+        assertTrue("Full body blur must cover left & right shoulders", expanded.left < body.left && expanded.right > body.right)
+        assertTrue("Full body blur must extend slightly above head and below feet", expanded.top < body.top && expanded.bottom > body.bottom)
+        assertTrue("Full body blur must stay clamped within frame", expanded.left >= 0f && expanded.top >= 0f && expanded.right <= 400f && expanded.bottom <= 400f)
+        // Must not over-expand vertically like a tiny head box (36% of height would push top far past frame).
+        val topPad = body.top - expanded.top
+        assertTrue("Full body top pad should be proportional (~6%), got $topPad", topPad < body.height() * 0.12f)
+    }
+
+    @Test
+    fun `mandatory lingerie override bypasses men only filter at full intensity`() {
+        val maleNoMatch = com.aistudio.ghaddalbasar.khfpzm.ai.MaleAuditResult(
+            isMatch = false,
+            maleScore = 0.12f,
+            structuralCueScore = 0.10f,
+            matchedCueCount = 0,
+            matchedCues = emptyList(),
+            hasFacialHairCue = false,
+            profileName = "male_test",
+            decisionReason = "no_male_cue"
+        )
+        val femaleWeak = com.aistudio.ghaddalbasar.khfpzm.ai.FemaleAuditResult(
+            isMatch = false,
+            femaleScore = 0.28f,
+            referenceCueScore = 0.20f,
+            matchedCueCount = 0,
+            matchedCues = emptyList(),
+            hasDenseFacialHair = false,
+            profileName = "female_test",
+            decisionReason = "weak"
+        )
+        assertTrue(
+            "OVERRIDE_LINGERIE_BODY must mandatorily blur even when MEN_ONLY filter is active",
+            com.aistudio.ghaddalbasar.khfpzm.ai.IndependentGenderFilterResolver.shouldEmitForFilter(
+                personFilter = com.example.domain.model.PersonFilter.MEN_ONLY,
+                femaleAudit = femaleWeak,
+                maleAudit = maleNoMatch,
+                isOverrideLingerieBody = true,
+                hasValidRealTarget = true
+            )
+        )
+        assertEquals(1.0f, com.aistudio.ghaddalbasar.khfpzm.ai.FocusedGenderBlurEngine.OVERRIDE_HEAVY_BLUR_INTENSITY, 0.0001f)
+    }
+
+    @Test
+    fun `settings backup manager round trips local json profile and rejects corrupt input`() {
+        val original = com.example.data.GhaddSettingsProfile(
+            schemaVersion = 1,
+            appVersionName = "1.12",
+            personFilter = com.example.domain.model.PersonFilter.WOMEN_AND_MEN,
+            blurTarget = com.example.domain.model.BlurTarget.FULL_PERSON,
+            blurStyle = com.example.domain.model.BlurStyle.GAUSSIAN,
+            blurIntensity = 0.92f,
+            grayscaleBlur = true,
+            autoShieldEnabled = true,
+            protectedPackages = setOf("com.instagram.android", "com.zhiliaoapp.musically"),
+            clonedAppIds = setOf("instagram", "tiktok"),
+            smartLockEnabled = true,
+            smartLockBlurOthers = false,
+            audioGuardEnabled = true,
+            femaleAuditThreshold = 0.42f,
+            maleAuditThreshold = 0.56f,
+            liveStreamPermittedApps = setOf("youtube", "tiktok"),
+            liveFaceBlurEnabled = false,
+            liveRenderMode = com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX
+        )
+
+        val encoded = com.example.data.SettingsBackupManager.encodeProfile(original)
+        val decoded = com.example.data.SettingsBackupManager.decodeProfile(encoded).getOrThrow()
+
+        assertEquals(original, decoded)
+        assertTrue(com.example.data.SettingsBackupManager.decodeProfile("{not-valid-json").isFailure)
+        assertTrue(com.example.data.SettingsBackupManager.decodeProfile("{\"schemaVersion\":99}").isFailure)
+    }
 }

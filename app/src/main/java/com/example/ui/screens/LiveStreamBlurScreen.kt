@@ -31,6 +31,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,8 +60,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -179,13 +183,21 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
             val rgb = snap.colorsByGroupId[group.groupId] ?: fallbackColor
             val tilt = group.rollAngleDeg.coerceIn(-45f, 45f)
 
-            if (snap.renderMode == BlurRenderMode.SHIELD_BOX || group.isMergedGroup) {
-                val boxRect = BlurRenderer.computeShieldFaceAndHairBox(
-                    faceRect = rectPx,
-                    maxWidth = vw,
-                    maxHeight = vh,
-                    isMergedGroup = group.isMergedGroup
-                )
+            if (snap.renderMode == BlurRenderMode.SHIELD_BOX || group.isMergedGroup || group.isFullBody || group.isOverrideLingerieBody) {
+                val boxRect = if (group.isFullBody || group.isOverrideLingerieBody) {
+                    BlurRenderer.computeShieldFullBodyBox(
+                        bodyRect = rectPx,
+                        maxWidth = vw,
+                        maxHeight = vh
+                    )
+                } else {
+                    BlurRenderer.computeShieldFaceAndHairBox(
+                        faceRect = rectPx,
+                        maxWidth = vw,
+                        maxHeight = vh,
+                        isMergedGroup = group.isMergedGroup
+                    )
+                }
                 val featherPx = (min(boxRect.width(), boxRect.height()) * 0.15f).coerceIn(6f, 38f)
                 val corner = (min(boxRect.width(), boxRect.height()) * 0.20f).coerceIn(12f, 44f)
                 boxPaint.color = Color.argb(226, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
@@ -483,6 +495,7 @@ fun LiveStreamBlurScreen(
         detectorEngine.resetTrackingState()
         val opticalFlow = com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker()
         val auditCadence = com.example.shared.ScreenReadAuditCadenceController()
+        val holdLockAbsence = com.example.shared.HoldLockAbsenceController()
         var cachedGroups: List<GroupedBlurRegion> = emptyList()
         var cachedColors: Map<String, Int> = emptyMap()
         while (isActive) {
@@ -576,32 +589,48 @@ fun LiveStreamBlurScreen(
                             }
                         }
 
-                        // Keep brief hold predictions for transient misses, purge vanished tracks immediately after timeout.
+                        val freshIds = seenIds.toSet()
+                        val prevById = cachedGroups.associateBy { it.groupId }
+                        val retainedIds = holdLockAbsence.resolveRetainedIds(
+                            freshlySeenIds = freshIds,
+                            previouslyHeldIds = prevById.keys
+                        )
+                        // Keep brief Hold-Lock predictions across transient single-audit misses; purge only after confirmed absence.
                         val staleKeys = ArrayList<String>()
                         for ((key, coord) in coordinatorMap) {
                             if (key in seenIds) continue
-                            val held = coord.step(trackId = key, detectedBounds = null, nowMs = startMs)
-                            if (held == null) {
-                                staleKeys.add(key)
-                            } else {
-                                smoothedGroups.add(
-                                    GroupedBlurRegion(
-                                        groupId = key,
-                                        memberIds = listOf(key),
-                                        bounds = held.unifiedBounds,
-                                        contour = held.contour,
-                                        isOverrideLingerieBody = held.isOverrideLingerieBody,
-                                        rollAngleDeg = held.rollAngleDeg,
-                                        yawAngleDeg = held.yawAngleDeg
+                            if (key in retainedIds) {
+                                val held = coord.step(trackId = key, detectedBounds = null, nowMs = startMs)
+                                val fallback = prevById[key]
+                                if (held != null) {
+                                    smoothedGroups.add(
+                                        GroupedBlurRegion(
+                                            groupId = key,
+                                            memberIds = listOf(key),
+                                            bounds = held.unifiedBounds,
+                                            contour = held.contour,
+                                            isOverrideLingerieBody = held.isOverrideLingerieBody,
+                                            rollAngleDeg = held.rollAngleDeg,
+                                            yawAngleDeg = held.yawAngleDeg,
+                                            isFullBody = fallback?.isFullBody == true || held.isOverrideLingerieBody
+                                        )
                                     )
-                                )
+                                } else if (fallback != null) {
+                                    smoothedGroups.add(fallback)
+                                }
+                            } else {
+                                staleKeys.add(key)
                             }
                         }
                         staleKeys.forEach { coordinatorMap.remove(it) }
-                        auditCadence.pruneMissingTracks(seenIds)
-                        auditCadence.recordDeepAudit(startMs, seenIds)
+                        auditCadence.pruneMissingTracks(retainedIds)
+                        auditCadence.recordDeepAudit(startMs, retainedIds)
                         finalGroups = smoothedGroups
-                        finalColors = colors
+                        finalColors = colors.toMutableMap().apply {
+                            for (id in retainedIds) {
+                                if (id !in this) cachedColors[id]?.let { this[id] = it }
+                            }
+                        }
                     } else {
                         val shifted = ArrayList<GroupedBlurRegion>(cachedGroups.size)
                         for (g in cachedGroups) {
@@ -771,32 +800,70 @@ fun LiveStreamBlurScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                ChipWrapRow(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalSpacing = 8.dp,
-                    verticalSpacing = 8.dp
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     LiveStreamBlurService.LIVE_STREAM_APP_CATALOG.forEach { option ->
                         val isPermitted = option.id in settings.liveStreamPermittedApps
                         val isSelected = activeLiveApp == option.id
-                        EmeraldChoiceChip(
-                            selected = isSelected,
-                            label = if (isPermitted) "${option.labelAr} ✓" else option.labelAr,
-                            onClick = {
-                                if (isPermitted) {
-                                    if (isSelected) {
-                                        onSetLiveAppPermission(option.id, false)
-                                        statusMessage = "تم إلغاء إذن وضع البث لتطبيق ${option.labelAr}"
-                                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = true) {
+                                    if (isPermitted) {
                                         LiveStreamBlurService.setActiveLiveApp(option.id)
                                         statusMessage = "تم اختيار ${option.labelAr} للبث المباشر"
+                                    } else {
+                                        pendingPermissionApp = option
                                     }
-                                } else {
-                                    pendingPermissionApp = option
                                 }
-                            },
-                            modifier = Modifier.testTag("live_app_chip_${option.id}")
-                        )
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            ) {
+                                Text(
+                                    text = option.labelAr,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = when {
+                                        isSelected && isPermitted -> "نشط للبث • بإذن صريح"
+                                        isPermitted -> "مسموح له • اضغط لاختياره"
+                                        else -> "غير مفعّل • يتطلب إذن صريح"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = isPermitted,
+                                onCheckedChange = { enable ->
+                                    if (enable) {
+                                        pendingPermissionApp = option
+                                    } else {
+                                        onSetLiveAppPermission(option.id, false)
+                                        statusMessage = "تم إلغاء تفعيل وضع البث لتطبيق ${option.labelAr}"
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    uncheckedTrackColor = MaterialTheme.colorScheme.surface,
+                                    uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier.testTag("live_app_toggle_${option.id}")
+                            )
+                        }
                     }
                 }
             }
@@ -887,10 +954,65 @@ fun LiveStreamBlurScreen(
                         )
                         Spacer(modifier = Modifier.weight(1f))
                     }
-                } else {
+                }
+                // Top-right (RTL TopStart) quick blur/unblur pill inside the supported preview path.
+                Surface(
+                    onClick = {
+                        val nextBlur = !faceBlurEnabled
+                        LiveStreamBlurService.setFaceBlurEnabled(nextBlur)
+                        statusMessage = if (nextBlur) {
+                            "تم تفعيل تمويه الوجه للبث"
+                        } else {
+                            "تم إيقاف تمويه الوجه مؤقتاً"
+                        }
+                    },
+                    shape = RoundedCornerShape(50.dp),
+                    color = if (faceBlurEnabled) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (faceBlurEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("live_top_right_blur_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (faceBlurEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                        )
+                        Text(
+                            text = if (faceBlurEnabled) "تمويه الوجه" else "بدون تمويه",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (faceBlurEnabled) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                if (isStreaming) {
                     Surface(
                         modifier = Modifier
-                            .align(Alignment.TopStart)
+                            .align(Alignment.TopEnd)
                             .padding(12.dp),
                         shape = RoundedCornerShape(50.dp),
                         color = MaterialTheme.colorScheme.background.copy(alpha = 0.85f),
@@ -909,9 +1031,9 @@ fun LiveStreamBlurScreen(
                             )
                             Text(
                                 text = if (faceBlurEnabled) {
-                                    "معاينة مموهة • $trackedFaceCount وجه"
+                                    "$trackedFaceCount وجه"
                                 } else {
-                                    "معاينة بدون تمويه الوجه"
+                                    "مباشر"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onBackground,
