@@ -481,6 +481,10 @@ fun LiveStreamBlurScreen(
             return@LaunchedEffect
         }
         detectorEngine.resetTrackingState()
+        val opticalFlow = com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker()
+        val auditCadence = com.example.shared.ScreenReadAuditCadenceController()
+        var cachedGroups: List<GroupedBlurRegion> = emptyList()
+        var cachedColors: Map<String, Int> = emptyMap()
         while (isActive) {
             val tv = textureViewRef
             if (tv == null || !tv.isAvailable || tv.width < 16 || tv.height < 16) {
@@ -498,93 +502,148 @@ fun LiveStreamBlurScreen(
             val startMs = SystemClock.elapsedRealtime()
             val liveState = withContext(Dispatchers.Default) {
                 try {
-                    val result = detectorEngine.detectMasks(
-                        bitmap = frameBmp,
-                        personFilter = settings.personFilter,
-                        blurTarget = settings.blurTarget,
-                        isStaticFrame = false,
-                        nowMs = startMs,
-                        femaleAuditThreshold = settings.femaleAuditThreshold,
-                        maleAuditThreshold = settings.maleAuditThreshold
-                    )
-                    val groups = MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
-                    val seenIds = HashSet<String>(groups.size)
-                    val smoothedGroups = ArrayList<GroupedBlurRegion>(groups.size)
-                    val colors = HashMap<String, Int>(groups.size)
+                    val lumaInfo = opticalFlow.captureLumaFrame(frameBmp)
+                    val activeIds = cachedGroups.map { it.groupId }
+                    val needsDeepAudit = cachedGroups.isEmpty() || auditCadence.shouldRunDeepAudit(startMs, activeIds)
+
+                    val finalGroups: List<GroupedBlurRegion>
+                    val finalColors: Map<String, Int>
                     var maxSpeed = 0f
 
-                    val bw = frameBmp.width.toFloat()
-                    val bh = frameBmp.height.toFloat()
-                    for (g in groups) {
-                        seenIds.add(g.groupId)
-                        val coord = coordinatorMap.getOrPut(g.groupId) { SingleLayerBlurCoordinator() }
-                        val stepped = coord.step(
-                            trackId = g.groupId,
-                            detectedBounds = g.bounds,
+                    if (needsDeepAudit) {
+                        val result = detectorEngine.detectMasks(
+                            bitmap = frameBmp,
+                            personFilter = settings.personFilter,
+                            blurTarget = settings.blurTarget,
+                            isStaticFrame = false,
                             nowMs = startMs,
-                            isOverrideLingerieBody = g.isOverrideLingerieBody,
-                            rollAngleDeg = g.rollAngleDeg,
-                            yawAngleDeg = g.yawAngleDeg,
-                            contour = g.contour
+                            femaleAuditThreshold = settings.femaleAuditThreshold,
+                            maleAuditThreshold = settings.maleAuditThreshold
                         )
-                        val finalBounds = stepped?.unifiedBounds ?: g.bounds
-                        val finalContour = stepped?.contour ?: g.contour
-                        maxSpeed = max(maxSpeed, abs(stepped?.velocityX ?: 0f) + abs(stepped?.velocityY ?: 0f))
-                        smoothedGroups.add(g.copy(bounds = finalBounds, contour = finalContour))
+                        val groups = MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
+                        val seenIds = HashSet<String>(groups.size)
+                        val smoothedGroups = ArrayList<GroupedBlurRegion>(groups.size)
+                        val colors = HashMap<String, Int>(groups.size)
 
-                        val gl = (finalBounds.left * bw).roundToInt().coerceIn(0, frameBmp.width - 1)
-                        val gt = (finalBounds.top * bh).roundToInt().coerceIn(0, frameBmp.height - 1)
-                        val gr = (finalBounds.right * bw).roundToInt().coerceIn(gl + 1, frameBmp.width)
-                        val gb = (finalBounds.bottom * bh).roundToInt().coerceIn(gt + 1, frameBmp.height)
-                        colors[g.groupId] = if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR) {
-                            BlurRenderer.computeSkinToneHazeColor(
-                                source = frameBmp,
-                                left = gl,
-                                top = gt,
-                                safeW = gr - gl,
-                                safeH = gb - gt,
-                                grayscale = settings.grayscaleBlur
+                        val bw = frameBmp.width.toFloat()
+                        val bh = frameBmp.height.toFloat()
+                        for (g in groups) {
+                            seenIds.add(g.groupId)
+                            val coord = coordinatorMap.getOrPut(g.groupId) { SingleLayerBlurCoordinator() }
+                            val stepped = coord.step(
+                                trackId = g.groupId,
+                                detectedBounds = g.bounds,
+                                nowMs = startMs,
+                                isOverrideLingerieBody = g.isOverrideLingerieBody,
+                                rollAngleDeg = g.rollAngleDeg,
+                                yawAngleDeg = g.yawAngleDeg,
+                                contour = g.contour
                             )
-                        } else {
-                            BlurRenderer.computeShieldSilverGrayColor(
-                                source = frameBmp,
-                                left = gl,
-                                top = gt,
-                                safeW = gr - gl,
-                                safeH = gb - gt,
-                                grayscale = settings.grayscaleBlur
-                            )
-                        }
-                    }
-
-                    // Keep brief hold predictions for transient misses, purge vanished tracks immediately after timeout.
-                    val staleKeys = ArrayList<String>()
-                    for ((key, coord) in coordinatorMap) {
-                        if (key in seenIds) continue
-                        val held = coord.step(trackId = key, detectedBounds = null, nowMs = startMs)
-                        if (held == null) {
-                            staleKeys.add(key)
-                        } else {
+                            val finalBounds = stepped?.unifiedBounds ?: g.bounds
+                            val finalContour = stepped?.contour ?: g.contour
+                            maxSpeed = max(maxSpeed, abs(stepped?.velocityX ?: 0f) + abs(stepped?.velocityY ?: 0f))
                             smoothedGroups.add(
-                                GroupedBlurRegion(
-                                    groupId = key,
-                                    memberIds = listOf(key),
-                                    bounds = held.unifiedBounds,
-                                    contour = held.contour,
-                                    isOverrideLingerieBody = held.isOverrideLingerieBody,
-                                    rollAngleDeg = held.rollAngleDeg,
-                                    yawAngleDeg = held.yawAngleDeg
+                                g.copy(
+                                    bounds = finalBounds,
+                                    contour = finalContour,
+                                    velocityX = stepped?.velocityX ?: 0f,
+                                    velocityY = stepped?.velocityY ?: 0f
+                                )
+                            )
+
+                            val gl = (finalBounds.left * bw).roundToInt().coerceIn(0, frameBmp.width - 1)
+                            val gt = (finalBounds.top * bh).roundToInt().coerceIn(0, frameBmp.height - 1)
+                            val gr = (finalBounds.right * bw).roundToInt().coerceIn(gl + 1, frameBmp.width)
+                            val gb = (finalBounds.bottom * bh).roundToInt().coerceIn(gt + 1, frameBmp.height)
+                            colors[g.groupId] = if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR) {
+                                BlurRenderer.computeSkinToneHazeColor(
+                                    source = frameBmp,
+                                    left = gl,
+                                    top = gt,
+                                    safeW = gr - gl,
+                                    safeH = gb - gt,
+                                    grayscale = settings.grayscaleBlur
+                                )
+                            } else {
+                                BlurRenderer.computeShieldSilverGrayColor(
+                                    source = frameBmp,
+                                    left = gl,
+                                    top = gt,
+                                    safeW = gr - gl,
+                                    safeH = gb - gt,
+                                    grayscale = settings.grayscaleBlur
+                                )
+                            }
+                        }
+
+                        // Keep brief hold predictions for transient misses, purge vanished tracks immediately after timeout.
+                        val staleKeys = ArrayList<String>()
+                        for ((key, coord) in coordinatorMap) {
+                            if (key in seenIds) continue
+                            val held = coord.step(trackId = key, detectedBounds = null, nowMs = startMs)
+                            if (held == null) {
+                                staleKeys.add(key)
+                            } else {
+                                smoothedGroups.add(
+                                    GroupedBlurRegion(
+                                        groupId = key,
+                                        memberIds = listOf(key),
+                                        bounds = held.unifiedBounds,
+                                        contour = held.contour,
+                                        isOverrideLingerieBody = held.isOverrideLingerieBody,
+                                        rollAngleDeg = held.rollAngleDeg,
+                                        yawAngleDeg = held.yawAngleDeg
+                                    )
+                                )
+                            }
+                        }
+                        staleKeys.forEach { coordinatorMap.remove(it) }
+                        auditCadence.pruneMissingTracks(seenIds)
+                        auditCadence.recordDeepAudit(startMs, seenIds)
+                        finalGroups = smoothedGroups
+                        finalColors = colors
+                    } else {
+                        val shifted = ArrayList<GroupedBlurRegion>(cachedGroups.size)
+                        for (g in cachedGroups) {
+                            val disp = if (lumaInfo != null) {
+                                opticalFlow.trackDisplacement(lumaInfo.first, lumaInfo.second.first, lumaInfo.second.second, g.bounds)
+                            } else {
+                                com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.FrameDisplacement(0f, 0f, 0f)
+                            }
+                            val movedBounds = opticalFlow.shiftRect(g.bounds, disp)
+                            val coord = coordinatorMap.getOrPut(g.groupId) { SingleLayerBlurCoordinator() }
+                            val stepped = coord.step(
+                                trackId = g.groupId,
+                                detectedBounds = movedBounds,
+                                nowMs = startMs,
+                                isOverrideLingerieBody = g.isOverrideLingerieBody,
+                                rollAngleDeg = g.rollAngleDeg,
+                                yawAngleDeg = g.yawAngleDeg,
+                                contour = SingleLayerBlurCoordinator.transformContour(g.contour, g.bounds, movedBounds)
+                            )
+                            val fb = stepped?.unifiedBounds ?: movedBounds
+                            maxSpeed = max(maxSpeed, abs(stepped?.velocityX ?: 0f) + abs(stepped?.velocityY ?: 0f))
+                            shifted.add(
+                                g.copy(
+                                    bounds = fb,
+                                    contour = stepped?.contour ?: SingleLayerBlurCoordinator.transformContour(g.contour, g.bounds, fb),
+                                    velocityX = stepped?.velocityX ?: g.velocityX,
+                                    velocityY = stepped?.velocityY ?: g.velocityY
                                 )
                             )
                         }
+                        finalGroups = shifted
+                        finalColors = cachedColors
                     }
-                    staleKeys.forEach { coordinatorMap.remove(it) }
+                    lumaInfo?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
+                    cachedGroups = finalGroups
+                    cachedColors = finalColors
 
                     val inferenceMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
                     adaptiveRes.recommendWidth(lastInferenceMs = inferenceMs, motionSpeedNorm = maxSpeed)
                     LiveMaskState(
-                        groups = smoothedGroups,
-                        colorsByGroupId = colors,
+                        groups = finalGroups,
+                        colorsByGroupId = finalColors,
                         renderMode = renderMode
                     )
                 } finally {

@@ -658,4 +658,68 @@ class SmartLockAndAudioGuardTest {
         assertEquals(nv12[w * h], i420[w * h])
         assertEquals(nv12[w * h + 1], i420[w * h + (w * h) / 4])
     }
+
+    @Test
+    fun `optical flow tracker detects lateral rightward shift on synthetic face landmarks`() {
+        val w = 80
+        val h = 80
+        val prev = ByteArray(w * h) { 180.toByte() }
+        val curr = ByteArray(w * h) { 180.toByte() }
+
+        fun stampFeature(buf: ByteArray, cx: Int, cy: Int, value: Int) {
+            for (dy in -2..2) {
+                for (dx in -2..2) {
+                    val x = (cx + dx).coerceIn(0, w - 1)
+                    val y = (cy + dy).coerceIn(0, h - 1)
+                    buf[y * w + x] = value.toByte()
+                }
+            }
+        }
+
+        // Face box covering [0.25..0.75, 0.25..0.75] -> width 40px, height 40px.
+        val faceBox = RectF(0.25f, 0.25f, 0.75f, 0.75f)
+        val anchors = listOf(0.32f to 0.36f, 0.68f to 0.36f, 0.50f to 0.24f, 0.50f to 0.54f, 0.50f to 0.72f)
+        val shiftPx = 4
+        for ((ax, ay) in anchors) {
+            val px = ((faceBox.left + faceBox.width() * ax) * w).toInt()
+            val py = ((faceBox.top + faceBox.height() * ay) * h).toInt()
+            stampFeature(prev, px, py, 32)
+            stampFeature(curr, px + shiftPx, py, 32)
+        }
+
+        val disp = com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.estimateDisplacementBetweenBuffers(
+            prevLuma = prev,
+            currLuma = curr,
+            width = w,
+            height = h,
+            normBounds = faceBox
+        )
+        assertTrue("Expected positive confidence on textured landmarks", disp.confidence > 0.5f)
+        assertEquals(shiftPx.toFloat() / w.toFloat(), disp.dxNorm, 0.015f)
+        assertEquals(0f, disp.dyNorm, 0.015f)
+    }
+
+    @Test
+    fun `screen read audit cadence enforces 1800ms background interval and audits new tracks immediately`() {
+        val cadence = com.example.shared.ScreenReadAuditCadenceController()
+        assertEquals(1800L, com.example.shared.ScreenReadAuditCadenceController.DEFAULT_AUDIT_INTERVAL_MS)
+
+        // First frame always triggers immediate deep audit.
+        assertTrue(cadence.shouldRunDeepAudit(nowMs = 100L, activeTrackIds = listOf("1")))
+        cadence.recordDeepAudit(nowMs = 100L, verifiedIds = listOf("1"))
+
+        // Known track within 1800ms -> fast optical-flow tracking only (no deep audit pause).
+        assertFalse(cadence.shouldRunDeepAudit(nowMs = 500L, activeTrackIds = listOf("1")))
+        assertFalse(cadence.shouldRunDeepAudit(nowMs = 1899L, activeTrackIds = listOf("1")))
+
+        // Brand-new unseen track triggers immediate zero-lag audit even before 1800ms.
+        assertTrue(cadence.shouldRunDeepAudit(nowMs = 600L, activeTrackIds = listOf("1", "2")))
+
+        // At 1800ms elapsed -> scheduled deep re-audit fires cleanly.
+        assertTrue(cadence.shouldRunDeepAudit(nowMs = 1900L, activeTrackIds = listOf("1")))
+
+        // Pruning departed track ensures returning person gets audited fresh.
+        cadence.pruneMissingTracks(emptySet())
+        assertTrue(cadence.shouldRunDeepAudit(nowMs = 200L, activeTrackIds = listOf("1")))
+    }
 }

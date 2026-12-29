@@ -728,7 +728,7 @@ object BlurRenderer {
                 rollAngleDeg = rollAngleDeg,
                 isMergedGroup = isMergedGroup
             )
-            if (isSmartLocked && boxRect != null) {
+            if ((isSmartLocked || (renderMode == BlurRenderMode.SHIELD_BOX && !isMergedGroup)) && boxRect != null) {
                 drawSmartLockChrome(canvas, boxRect, rollAngleDeg)
             }
             return
@@ -911,7 +911,7 @@ object BlurRenderer {
             drawUniformHazyOval(canvas, clampOval, rollAngleDeg, rgbColor)
             return
         }
-        val featherPx = (min(clampOval.width(), clampOval.height()) * 0.18f).coerceIn(7f, 40f)
+        val featherPx = (min(clampOval.width(), clampOval.height()) * 0.19f).coerceIn(7f, 42f)
         val path = Path()
         buildSmoothClosedContourPath(
             points = pxPoints,

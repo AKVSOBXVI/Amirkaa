@@ -32,3 +32,44 @@ class AdaptiveResolutionController(
         const val FAST_SCROLL_MAX_WIDTH = 540
     }
 }
+
+/**
+ * Schedules heavy background gender/appearance re-audits on a calm [auditIntervalMs] cadence
+ * (default **1800ms**) while keeping per-frame optical-flow + Kalman tracking and mask drawing
+ * completely unblocked and immediate on every single frame.
+ *
+ * - Brand-new unseen tracks trigger an immediate audit on their first frame (zero-lag lock).
+ * - Departed tracks are pruned immediately so a returning person gets audited fresh.
+ */
+class ScreenReadAuditCadenceController(
+    val auditIntervalMs: Long = DEFAULT_AUDIT_INTERVAL_MS
+) {
+    private var lastDeepAuditMs: Long = -1L
+    private val verifiedTrackIds = HashSet<String>()
+
+    fun shouldRunDeepAudit(nowMs: Long, activeTrackIds: Collection<String> = emptyList()): Boolean {
+        if (lastDeepAuditMs < 0L) return true
+        if (activeTrackIds.any { it !in verifiedTrackIds }) return true
+        val elapsed = (nowMs - lastDeepAuditMs).coerceAtLeast(0L)
+        return elapsed >= auditIntervalMs
+    }
+
+    fun recordDeepAudit(nowMs: Long, verifiedIds: Collection<String>) {
+        lastDeepAuditMs = nowMs
+        verifiedTrackIds.addAll(verifiedIds)
+    }
+
+    fun pruneMissingTracks(activeTrackIds: Set<String>) {
+        verifiedTrackIds.retainAll(activeTrackIds)
+    }
+
+    fun reset() {
+        lastDeepAuditMs = -1L
+        verifiedTrackIds.clear()
+    }
+
+    companion object {
+        const val DEFAULT_AUDIT_INTERVAL_MS = 1800L
+    }
+}
+

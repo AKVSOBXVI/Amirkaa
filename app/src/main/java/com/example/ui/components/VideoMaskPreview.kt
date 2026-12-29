@@ -324,59 +324,265 @@ fun VideoMaskPreviewPlayer(
     videoUri: Uri,
     timeline: List<VideoTrackedKeyframe>,
     isAnalyzing: Boolean,
+    settings: com.example.domain.model.AppSettings = com.example.domain.model.AppSettings(),
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var isPlaying by remember(videoUri) { mutableStateOf(true) }
-    var videoViewState by remember(videoUri) { mutableStateOf<VideoView?>(null) }
-    var overlayViewState by remember(videoUri) { mutableStateOf<TrackedVideoMaskOverlayView?>(null) }
+    var textureViewState by remember(videoUri) { mutableStateOf<android.view.TextureView?>(null) }
+    var mediaPlayerState by remember(videoUri) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var overlayViewState by remember(videoUri) { mutableStateOf<LiveVideoMaskOverlayView?>(null) }
+    var videoDims by remember(videoUri) { mutableStateOf(0 to 0) }
+    var activeCount by remember(videoUri) { mutableStateOf(0) }
+
+    val detectorEngine = remember(videoUri) { com.example.ai.PersonDetectorEngine(context.applicationContext) }
+    val opticalFlow = remember(videoUri) { com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker() }
+    val coordinators = remember(videoUri) { HashMap<String, SingleLayerBlurCoordinator>() }
+    val auditCadence = remember(videoUri) { com.example.shared.ScreenReadAuditCadenceController() }
 
     DisposableEffect(videoUri) {
         onDispose {
             overlayViewState?.stopSync()
-            runCatching { videoViewState?.stopPlayback() }
+            runCatching {
+                mediaPlayerState?.stop()
+                mediaPlayerState?.release()
+            }
+            mediaPlayerState = null
+            detectorEngine.close()
+            opticalFlow.reset()
+            coordinators.clear()
+            auditCadence.reset()
+        }
+    }
+
+    // Single-pass real-time optical-flow + landmark + Kalman tracking directly on playing frames (zero rewind).
+    androidx.compose.runtime.LaunchedEffect(
+        videoUri,
+        isPlaying,
+        textureViewState,
+        settings.personFilter,
+        settings.blurTarget,
+        settings.femaleAuditThreshold,
+        settings.maleAuditThreshold,
+        settings.grayscaleBlur
+    ) {
+        if (!isPlaying) return@LaunchedEffect
+        var cachedGroups: List<GroupedBlurRegion> = emptyList()
+        var cachedColors: Map<String, Int> = emptyMap()
+        var lastTimestampMs = 0L
+        while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
+            val tv = textureViewState
+            val mp = mediaPlayerState
+            if (tv == null || !tv.isAvailable || tv.width < 16 || tv.height < 16 || mp == null) {
+                kotlinx.coroutines.delay(45L)
+                continue
+            }
+            val nowMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(lastTimestampMs + 33L)
+                .coerceAtLeast(0L)
+            lastTimestampMs = nowMs
+            val detW = tv.width.coerceIn(160, 480)
+            val detH = (tv.height * (detW.toFloat() / tv.width.toFloat().coerceAtLeast(1f))).toInt().coerceIn(120, 640)
+            val frameBmp = runCatching { tv.getBitmap(detW, detH) }.getOrNull()
+            if (frameBmp == null) {
+                kotlinx.coroutines.delay(33L)
+                continue
+            }
+
+            val updated = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                try {
+                    val lumaInfo = opticalFlow.captureLumaFrame(frameBmp)
+                    val activeIds = cachedGroups.map { it.groupId }
+                    val runDeepAudit = cachedGroups.isEmpty() || auditCadence.shouldRunDeepAudit(nowMs, activeIds)
+
+                    if (runDeepAudit) {
+                        val result = detectorEngine.detectMasks(
+                            bitmap = frameBmp,
+                            personFilter = settings.personFilter,
+                            blurTarget = settings.blurTarget,
+                            isStaticFrame = false,
+                            nowMs = nowMs,
+                            femaleAuditThreshold = settings.femaleAuditThreshold,
+                            maleAuditThreshold = settings.maleAuditThreshold
+                        )
+                        val rawGroups = com.aistudio.ghaddalbasar.khfpzm.ai.MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
+                        val seenIds = HashSet<String>(rawGroups.size)
+                        val outGroups = ArrayList<GroupedBlurRegion>(rawGroups.size)
+                        val outColors = HashMap<String, Int>(rawGroups.size)
+                        val bw = frameBmp.width.toFloat()
+                        val bh = frameBmp.height.toFloat()
+                        for (g in rawGroups) {
+                            seenIds.add(g.groupId)
+                            val coord = coordinators.getOrPut(g.groupId) { SingleLayerBlurCoordinator(holdTimeoutMs = 110L) }
+                            val stepped = coord.step(
+                                trackId = g.groupId,
+                                detectedBounds = g.bounds,
+                                nowMs = nowMs,
+                                isOverrideLingerieBody = g.isOverrideLingerieBody,
+                                rollAngleDeg = g.rollAngleDeg,
+                                yawAngleDeg = g.yawAngleDeg,
+                                contour = g.contour
+                            )
+                            val b = stepped?.unifiedBounds ?: g.bounds
+                            val smoothed = g.copy(
+                                bounds = b,
+                                contour = stepped?.contour ?: g.contour,
+                                velocityX = stepped?.velocityX ?: 0f,
+                                velocityY = stepped?.velocityY ?: 0f,
+                                rollAngleDeg = stepped?.rollAngleDeg ?: g.rollAngleDeg,
+                                yawAngleDeg = stepped?.yawAngleDeg ?: g.yawAngleDeg
+                            )
+                            outGroups.add(smoothed)
+                            val gl = (b.left * bw).toInt().coerceIn(0, frameBmp.width - 1)
+                            val gt = (b.top * bh).toInt().coerceIn(0, frameBmp.height - 1)
+                            val gr = (b.right * bw).toInt().coerceIn(gl + 1, frameBmp.width)
+                            val gb = (b.bottom * bh).toInt().coerceIn(gt + 1, frameBmp.height)
+                            outColors[g.groupId] = BlurRenderer.computeSkinToneHazeColor(
+                                source = frameBmp,
+                                left = gl,
+                                top = gt,
+                                safeW = gr - gl,
+                                safeH = gb - gt,
+                                grayscale = settings.grayscaleBlur
+                            )
+                        }
+                        coordinators.keys.toList().forEach { id ->
+                            if (id !in seenIds) {
+                                val held = coordinators[id]?.step(id, null, nowMs)
+                                if (held == null) {
+                                    coordinators.remove(id)
+                                } else {
+                                    outGroups.add(
+                                        GroupedBlurRegion(
+                                            groupId = id,
+                                            memberIds = listOf(id),
+                                            bounds = held.unifiedBounds,
+                                            contour = held.contour,
+                                            isOverrideLingerieBody = held.isOverrideLingerieBody,
+                                            velocityX = held.velocityX,
+                                            velocityY = held.velocityY,
+                                            rollAngleDeg = held.rollAngleDeg,
+                                            yawAngleDeg = held.yawAngleDeg
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        auditCadence.pruneMissingTracks(seenIds)
+                        auditCadence.recordDeepAudit(nowMs, seenIds)
+                        lumaInfo?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
+                        cachedGroups = outGroups
+                        cachedColors = outColors
+                        outGroups to outColors
+                    } else {
+                        // Fast zero-delay optical-flow + Kalman tracking between 1800ms background audits.
+                        val shifted = ArrayList<GroupedBlurRegion>(cachedGroups.size)
+                        val info = lumaInfo
+                        for (g in cachedGroups) {
+                            val disp = if (info != null) {
+                                opticalFlow.trackDisplacement(info.first, info.second.first, info.second.second, g.bounds)
+                            } else {
+                                com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.FrameDisplacement(0f, 0f, 0f)
+                            }
+                            val movedBounds = opticalFlow.shiftRect(g.bounds, disp)
+                            val coord = coordinators.getOrPut(g.groupId) { SingleLayerBlurCoordinator(holdTimeoutMs = 110L) }
+                            val stepped = coord.step(
+                                trackId = g.groupId,
+                                detectedBounds = movedBounds,
+                                nowMs = nowMs,
+                                isOverrideLingerieBody = g.isOverrideLingerieBody,
+                                rollAngleDeg = g.rollAngleDeg,
+                                yawAngleDeg = g.yawAngleDeg,
+                                contour = SingleLayerBlurCoordinator.transformContour(g.contour, g.bounds, movedBounds)
+                            )
+                            val finalBounds = stepped?.unifiedBounds ?: movedBounds
+                            shifted.add(
+                                g.copy(
+                                    bounds = finalBounds,
+                                    contour = stepped?.contour ?: SingleLayerBlurCoordinator.transformContour(g.contour, g.bounds, finalBounds),
+                                    velocityX = stepped?.velocityX ?: g.velocityX,
+                                    velocityY = stepped?.velocityY ?: g.velocityY
+                                )
+                            )
+                        }
+                        info?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
+                        cachedGroups = shifted
+                        shifted to cachedColors
+                    }
+                } finally {
+                    if (!frameBmp.isRecycled) frameBmp.recycle()
+                }
+            }
+            overlayViewState?.updateLive(updated.first, updated.second, videoDims.first, videoDims.second)
+            activeCount = updated.first.size
+            kotlinx.coroutines.delay(24L)
         }
     }
 
     Box(modifier = modifier) {
         AndroidView(
             factory = { ctx ->
-                VideoView(ctx).apply {
-                    videoViewState = this
-                    setVideoURI(videoUri)
-                    setOnPreparedListener { mp ->
-                        mp.isLooping = true
-                        overlayViewState?.attachVideo(this, mp.videoWidth, mp.videoHeight)
-                        if (isPlaying) {
-                            start()
-                            overlayViewState?.startSync()
+                android.view.TextureView(ctx).apply {
+                    textureViewState = this
+                    surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                            runCatching {
+                                val mp = android.media.MediaPlayer().apply {
+                                    setSurface(android.view.Surface(st))
+                                    setDataSource(ctx, videoUri)
+                                    isLooping = true
+                                    setOnPreparedListener { readyMp ->
+                                        videoDims = readyMp.videoWidth to readyMp.videoHeight
+                                        if (isPlaying) {
+                                            readyMp.start()
+                                            overlayViewState?.startSync()
+                                        }
+                                    }
+                                    prepareAsync()
+                                }
+                                mediaPlayerState = mp
+                            }
                         }
+
+                        override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) = Unit
+                        override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                            runCatching {
+                                mediaPlayerState?.stop()
+                                mediaPlayerState?.release()
+                            }
+                            mediaPlayerState = null
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) = Unit
                     }
                 }
             },
-            update = { vv ->
-                videoViewState = vv
-                if (isPlaying && !vv.isPlaying) {
-                    runCatching { vv.start() }
-                    overlayViewState?.startSync()
-                } else if (!isPlaying && vv.isPlaying) {
-                    runCatching { vv.pause() }
-                    overlayViewState?.stopSync()
+            update = { tv ->
+                textureViewState = tv
+                val mp = mediaPlayerState
+                if (mp != null) {
+                    runCatching {
+                        if (isPlaying && !mp.isPlaying) {
+                            mp.start()
+                            overlayViewState?.startSync()
+                        } else if (!isPlaying && mp.isPlaying) {
+                            mp.pause()
+                            overlayViewState?.stopSync()
+                        }
+                    }
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
         AndroidView(
             factory = { ctx ->
-                TrackedVideoMaskOverlayView(ctx).apply {
+                LiveVideoMaskOverlayView(ctx).apply {
                     overlayViewState = this
-                    updateTimeline(timeline)
-                    videoViewState?.let { attachVideo(it, 0, 0) }
                     if (isPlaying) startSync()
                 }
             },
             update = { ov ->
                 overlayViewState = ov
-                ov.updateTimeline(timeline)
                 if (isPlaying) ov.startSync() else ov.stopSync()
             },
             modifier = Modifier.fillMaxSize()
@@ -396,12 +602,10 @@ fun VideoMaskPreviewPlayer(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Text(
-                    text = if (isAnalyzing) {
-                        "جارٍ تتبع إطارات الفيديو..."
-                    } else if (timeline.isNotEmpty()) {
-                        "تتبع VSYNC • ${timeline.size} إطار مرجعي"
+                    text = if (activeCount > 0) {
+                        "تتبع لحظي • مرور واحد • $activeCount وجه"
                     } else {
-                        "تشغيل محلي مباشر"
+                        "تتبع لحظي مباشر • تدقيق 1800ms"
                     },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onBackground,
@@ -427,5 +631,118 @@ fun VideoMaskPreviewPlayer(
                 }
             }
         }
+    }
+}
+
+/**
+ * VSYNC-aligned overlay drawing live single-pass tracked organic Media Mode masks directly over
+ * the playing [android.view.TextureView].
+ */
+private class LiveVideoMaskOverlayView(context: Context) : View(context) {
+    private var groups: List<GroupedBlurRegion> = emptyList()
+    private var colors: Map<String, Int> = emptyMap()
+    private var videoWidthPx: Int = 0
+    private var videoHeightPx: Int = 0
+    private var running = false
+    private val ovalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val contourPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val contourPath = Path()
+    private val faceRectPx = RectF()
+    private val choreographer: Choreographer? = runCatching { Choreographer.getInstance() }.getOrNull()
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!running) return
+            invalidate()
+            choreographer?.postFrameCallback(this)
+        }
+    }
+
+    fun updateLive(
+        newGroups: List<GroupedBlurRegion>,
+        newColors: Map<String, Int>,
+        srcW: Int,
+        srcH: Int
+    ) {
+        groups = newGroups
+        colors = newColors
+        videoWidthPx = srcW
+        videoHeightPx = srcH
+        invalidate()
+    }
+
+    fun startSync() {
+        if (running) return
+        running = true
+        choreographer?.postFrameCallback(frameCallback)
+    }
+
+    fun stopSync() {
+        running = false
+        choreographer?.removeFrameCallback(frameCallback)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val snap = groups
+        if (snap.isEmpty() || width <= 1 || height <= 1) return
+
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+        val srcW = if (videoWidthPx > 0) videoWidthPx.toFloat() else vw
+        val srcH = if (videoHeightPx > 0) videoHeightPx.toFloat() else vh
+        val scale = min(vw / srcW, vh / srcH)
+        val drawW = srcW * scale
+        val drawH = srcH * scale
+        val offsetX = (vw - drawW) * 0.5f
+        val offsetY = (vh - drawH) * 0.5f
+        val defaultColor = BlurRenderer.computeUniformBrownGrayColor(null, 0, 0, 0, 0)
+
+        for (group in snap) {
+            val b = group.bounds
+            val l = (offsetX + b.left * drawW).coerceIn(0f, vw)
+            val t = (offsetY + b.top * drawH).coerceIn(0f, vh)
+            val r = (offsetX + b.right * drawW).coerceIn(l, vw)
+            val bt = (offsetY + b.bottom * drawH).coerceIn(t, vh)
+            faceRectPx.set(l, t, r, bt)
+            if (faceRectPx.width() <= 2f || faceRectPx.height() <= 2f) continue
+
+            val rgb = colors[group.groupId] ?: defaultColor
+            val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
+            val tilt = group.rollAngleDeg.coerceIn(-45f, 45f)
+
+            if (!group.isMergedGroup && group.contour.size >= 3) {
+                val pxPoints = group.contour.mapNotNull { pt ->
+                    if (!pt.x.isFinite() || !pt.y.isFinite()) null
+                    else PointF(
+                        (offsetX + pt.x * drawW).coerceIn(oval.left, oval.right),
+                        (offsetY + pt.y * drawH).coerceIn(oval.top, oval.bottom)
+                    )
+                }
+                if (pxPoints.size >= 3) {
+                    val featherPx = (min(oval.width(), oval.height()) * 0.19f).coerceIn(7f, 42f)
+                    BlurRenderer.buildSmoothClosedContourPath(
+                        points = pxPoints,
+                        centerX = oval.centerX(),
+                        centerY = oval.centerY(),
+                        scaleX = 0.94f,
+                        scaleY = 0.96f,
+                        outPath = contourPath
+                    )
+                    contourPaint.color = Color.argb(255, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                    runCatching {
+                        contourPaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL)
+                    }
+                    canvas.drawPath(contourPath, contourPaint)
+                    continue
+                }
+            }
+            BlurRenderer.drawUniformHazyOval(canvas, oval, tilt, rgb, ovalPaint)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopSync()
+        super.onDetachedFromWindow()
     }
 }

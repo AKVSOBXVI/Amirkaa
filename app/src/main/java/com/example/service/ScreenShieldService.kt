@@ -101,6 +101,10 @@ class ScreenShieldService : Service() {
     private val activeOverrideById = ConcurrentHashMap<String, Boolean>()
     private val smartLockTracker = SmartLockTracker()
     private val aiFaceGuard = AiFaceGuard()
+    private val opticalFlow = com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker()
+    private val auditCadence = com.example.shared.ScreenReadAuditCadenceController()
+    @Volatile
+    private var lastVerifiedMasks: List<FocusedBlurMask> = emptyList()
     private val adaptiveResolution = AdaptiveResolutionController(baseWidth = 960, minWidth = 384)
     @Volatile
     private var lastInferenceMs: Long = 0L
@@ -337,25 +341,55 @@ class ScreenShieldService : Service() {
                     } else {
                         bitmap
                     }
-                    val result = runCatching {
-                        engine.detectMasks(
-                            bitmap = detectBitmap,
-                            personFilter = currentSettings.personFilter,
-                            blurTarget = currentSettings.blurTarget,
-                            isStaticFrame = false,
-                            nowMs = startMs,
-                            femaleAuditThreshold = currentSettings.femaleAuditThreshold,
-                            maleAuditThreshold = currentSettings.maleAuditThreshold
-                        )
-                    }.getOrNull() ?: return@launch
+                    val lumaInfo = opticalFlow.captureLumaFrame(bitmap)
+                    val activeTrackKeys = lastVerifiedMasks.map { it.trackingId.toString() }
+                    val needsDeepAudit = lastVerifiedMasks.isEmpty() ||
+                        auditCadence.shouldRunDeepAudit(startMs, activeTrackKeys)
+
+                    val effectiveMasks: List<FocusedBlurMask> = if (needsDeepAudit) {
+                        val result = runCatching {
+                            engine.detectMasks(
+                                bitmap = detectBitmap,
+                                personFilter = currentSettings.personFilter,
+                                blurTarget = currentSettings.blurTarget,
+                                isStaticFrame = false,
+                                nowMs = startMs,
+                                femaleAuditThreshold = currentSettings.femaleAuditThreshold,
+                                maleAuditThreshold = currentSettings.maleAuditThreshold
+                            )
+                        }.getOrNull() ?: return@launch
+                        val seenIds = result.masks.map { it.trackingId.toString() }.toSet()
+                        auditCadence.pruneMissingTracks(seenIds)
+                        auditCadence.recordDeepAudit(startMs, seenIds)
+                        lastVerifiedMasks = result.masks
+                        result.masks
+                    } else {
+                        // Fast zero-delay optical-flow shift between 1800ms background deep audits.
+                        val shifted = lastVerifiedMasks.map { m ->
+                            val disp = if (lumaInfo != null) {
+                                opticalFlow.trackDisplacement(lumaInfo.first, lumaInfo.second.first, lumaInfo.second.second, m.targetNormBounds)
+                            } else {
+                                com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.FrameDisplacement(0f, 0f, 0f)
+                            }
+                            val moved = opticalFlow.shiftRect(m.targetNormBounds, disp)
+                            m.copy(
+                                targetNormBounds = moved,
+                                targetNormContour = SingleLayerBlurCoordinator.transformContour(m.targetNormContour, m.targetNormBounds, moved)
+                            )
+                        }
+                        lastVerifiedMasks = shifted
+                        shifted
+                    }
+                    lumaInfo?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
+
                     val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
                     lastInferenceMs = elapsedMs
-                    val frameMaxSpeed = result.masks.maxOfOrNull {
+                    val frameMaxSpeed = effectiveMasks.maxOfOrNull {
                         kotlin.math.hypot(it.velocityX.toDouble(), it.velocityY.toDouble()).toFloat()
                     } ?: lastMotionSpeedNorm * 0.5f
                     lastMotionSpeedNorm = frameMaxSpeed
                     adaptiveResolution.recommendWidth(elapsedMs, frameMaxSpeed)
-                    applyDetectedMasks(result.masks, currentSettings, bitmap)
+                    applyDetectedMasks(effectiveMasks, currentSettings, bitmap)
                 } finally {
                     val det = detectBitmap
                     if (det != null && det !== bitmap && !det.isRecycled) det.recycle()
@@ -620,6 +654,9 @@ class ScreenShieldService : Service() {
         coordinators.clear()
         activeOverrideById.clear()
         aiFaceGuard.reset()
+        opticalFlow.reset()
+        auditCadence.reset()
+        lastVerifiedMasks = emptyList()
         adaptiveResolution.reset()
         detector?.resetTrackingState()
         overlayView?.let { v ->
@@ -931,7 +968,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                         canvas.restore()
                     }
                 }
-                if (group.isSmartLocked) {
+                if (group.isSmartLocked || (renderMode == BlurRenderMode.SHIELD_BOX && !group.isMergedGroup)) {
                     val chromeRect = RectF(
                         drawRect.left + inset,
                         drawRect.top + inset,

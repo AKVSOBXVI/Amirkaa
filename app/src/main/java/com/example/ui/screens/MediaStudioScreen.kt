@@ -347,6 +347,7 @@ fun MediaStudioPanel(
                         videoUri = activeVideoUri,
                         timeline = state.videoTimeline,
                         isAnalyzing = state.isAnalyzingVideo,
+                        settings = settings,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else if (activeBitmap != null) {

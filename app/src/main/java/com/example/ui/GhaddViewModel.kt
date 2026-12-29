@@ -397,11 +397,11 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         videoAnalysisJob = viewModelScope.launch {
             val activeSettings = settings.value
             _studioState.value = _studioState.value.copy(
-                isProcessing = true,
-                isAnalyzingVideo = true,
+                isProcessing = false,
+                isAnalyzingVideo = false,
                 videoUri = uri,
                 videoTimeline = emptyList(),
-                message = "جارٍ تحليل الفيديو وتفعيل تتبع VSYNC بقناع الوسيط..."
+                message = "تتبع فيديو لحظي (مرور واحد دون إعادة) • قناع الوسيط الناعم"
             )
             val context = getApplication<Application>()
             val firstFrame = withContext(Dispatchers.IO) { extractVideoFrame(context, uri, 0L) }
@@ -410,7 +410,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     isProcessing = false,
                     isAnalyzingVideo = false,
                     videoUri = null,
-                    message = "تعذر استخراج إطارات من الفيديو المختار"
+                    message = "تعذر قراءة إطارات الفيديو المختار"
                 )
                 return@launch
             }
@@ -422,146 +422,147 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 uncroppedSource = firstFrame,
                 videoUri = uri
             )
-            val collected = ArrayList<VideoTrackedKeyframe>()
-            val analyzed = withContext(Dispatchers.IO) {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(context, uri)
-                    val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                        ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                    val maxSamples = 60
-                    val stepMs = if (durationMs > 0L) (durationMs / (maxSamples - 1).coerceAtLeast(1)).coerceAtLeast(80L) else 150L
-                    val sampleTimes = if (durationMs > 0L) {
-                        (0 until maxSamples).map { i -> min(durationMs, i * stepMs) }.distinct()
-                    } else {
-                        listOf(0L)
+            _studioState.value = _studioState.value.copy(
+                isProcessing = false,
+                isAnalyzingVideo = false,
+                videoUri = uri,
+                message = "تشغيل وتتبع لحظي بمرور واحد • تدقيق خلفي كل 1800ms"
+            )
+        }
+    }
+
+    /**
+     * Builds a single-pass zero-rewind per-frame tracker used directly inside
+     * [BlurredVideoExporter]: tracks every frame ONCE in forward order using sparse
+     * SAD optical flow + Kalman smoothing while refreshing heavy gender/appearance
+     * auditing on the 1800ms background cadence (and immediately for unseen faces).
+     */
+    private fun buildSinglePassVideoTracker(
+        activeSettings: AppSettings
+    ): (Bitmap, Long) -> List<GroupedBlurRegion> {
+        val opticalFlow = com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker()
+        val coordinators = HashMap<String, com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator>()
+        val auditCadence = com.example.shared.ScreenReadAuditCadenceController()
+        var cachedGroups: List<GroupedBlurRegion> = emptyList()
+        detectorEngine.resetTrackingState()
+
+        return { frameBmp, tMs ->
+            val lumaInfo = opticalFlow.captureLumaFrame(frameBmp)
+            val activeIds = cachedGroups.map { it.groupId }
+            val runDeepAudit = cachedGroups.isEmpty() || auditCadence.shouldRunDeepAudit(tMs, activeIds)
+
+            if (runDeepAudit) {
+                val result = kotlinx.coroutines.runBlocking {
+                    detectorEngine.detectMasks(
+                        bitmap = frameBmp,
+                        personFilter = activeSettings.personFilter,
+                        blurTarget = activeSettings.blurTarget,
+                        isStaticFrame = false,
+                        nowMs = tMs,
+                        femaleAuditThreshold = activeSettings.femaleAuditThreshold,
+                        maleAuditThreshold = activeSettings.maleAuditThreshold
+                    )
+                }
+                val rawGroups = MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
+                val seenIds = HashSet<String>(rawGroups.size)
+                val outGroups = ArrayList<GroupedBlurRegion>(rawGroups.size)
+                for (g in rawGroups) {
+                    seenIds.add(g.groupId)
+                    val coord = coordinators.getOrPut(g.groupId) {
+                        com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator(holdTimeoutMs = 110L)
                     }
-                    detectorEngine.resetTrackingState()
-                    val videoCoordinators = HashMap<String, com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator>()
-                    for (tMs in sampleTimes) {
-                        val raw = retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                            ?: retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            ?: continue
-                        val scaled = scaleVideoBitmap(raw, 720)
-                        if (scaled !== raw && !raw.isRecycled) raw.recycle()
-                        try {
-                            val result = detectorEngine.detectMasks(
-                                bitmap = scaled,
-                                personFilter = activeSettings.personFilter,
-                                blurTarget = activeSettings.blurTarget,
-                                isStaticFrame = false,
-                                nowMs = tMs,
-                                femaleAuditThreshold = activeSettings.femaleAuditThreshold,
-                                maleAuditThreshold = activeSettings.maleAuditThreshold
+                    val stepped = coord.step(
+                        trackId = g.groupId,
+                        detectedBounds = g.bounds,
+                        nowMs = tMs,
+                        isOverrideLingerieBody = g.isOverrideLingerieBody,
+                        rollAngleDeg = g.rollAngleDeg,
+                        yawAngleDeg = g.yawAngleDeg,
+                        contour = g.contour
+                    )
+                    outGroups.add(
+                        if (stepped != null) {
+                            g.copy(
+                                bounds = stepped.unifiedBounds,
+                                contour = stepped.contour,
+                                velocityX = stepped.velocityX,
+                                velocityY = stepped.velocityY,
+                                velocityW = stepped.velocityW,
+                                velocityH = stepped.velocityH,
+                                rollAngleDeg = stepped.rollAngleDeg,
+                                yawAngleDeg = stepped.yawAngleDeg
                             )
-                            val rawGroups = MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
-                            val seenIds = HashSet<String>(rawGroups.size)
-                            val groups = ArrayList<GroupedBlurRegion>(rawGroups.size)
-                            val colorMap = HashMap<String, Int>(rawGroups.size)
-                            val bw = scaled.width.toFloat()
-                            val bh = scaled.height.toFloat()
-                            for (g in rawGroups) {
-                                seenIds.add(g.groupId)
-                                val coord = videoCoordinators.getOrPut(g.groupId) {
-                                    com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator(holdTimeoutMs = 140L)
-                                }
-                                val stepped = coord.step(
-                                    trackId = g.groupId,
-                                    detectedBounds = g.bounds,
-                                    nowMs = tMs,
-                                    isOverrideLingerieBody = g.isOverrideLingerieBody,
-                                    rollAngleDeg = g.rollAngleDeg,
-                                    yawAngleDeg = g.yawAngleDeg,
-                                    contour = g.contour
-                                )
-                                val smoothed = if (stepped != null) {
-                                    g.copy(
-                                        bounds = stepped.unifiedBounds,
-                                        contour = stepped.contour,
-                                        velocityX = stepped.velocityX,
-                                        velocityY = stepped.velocityY,
-                                        velocityW = stepped.velocityW,
-                                        velocityH = stepped.velocityH,
-                                        rollAngleDeg = stepped.rollAngleDeg,
-                                        yawAngleDeg = stepped.yawAngleDeg
-                                    )
-                                } else {
-                                    g
-                                }
-                                groups.add(smoothed)
-                                val gl = (smoothed.bounds.left * bw).roundToInt().coerceIn(0, scaled.width - 1)
-                                val gt = (smoothed.bounds.top * bh).roundToInt().coerceIn(0, scaled.height - 1)
-                                val gr = (smoothed.bounds.right * bw).roundToInt().coerceIn(gl + 1, scaled.width)
-                                val gb = (smoothed.bounds.bottom * bh).roundToInt().coerceIn(gt + 1, scaled.height)
-                                colorMap[smoothed.groupId] = BlurRenderer.computeSkinToneHazeColor(
-                                    source = scaled,
-                                    left = gl,
-                                    top = gt,
-                                    safeW = gr - gl,
-                                    safeH = gb - gt,
-                                    grayscale = activeSettings.grayscaleBlur
-                                )
-                            }
-                            videoCoordinators.keys.toList().forEach { id ->
-                                if (id !in seenIds) {
-                                    val held = videoCoordinators[id]?.step(id, null, tMs)
-                                    if (held == null) {
-                                        videoCoordinators.remove(id)
-                                    } else {
-                                        groups.add(
-                                            GroupedBlurRegion(
-                                                groupId = id,
-                                                memberIds = listOf(id),
-                                                bounds = held.unifiedBounds,
-                                                contour = held.contour,
-                                                isOverrideLingerieBody = held.isOverrideLingerieBody,
-                                                velocityX = held.velocityX,
-                                                velocityY = held.velocityY,
-                                                velocityW = held.velocityW,
-                                                velocityH = held.velocityH,
-                                                rollAngleDeg = held.rollAngleDeg,
-                                                yawAngleDeg = held.yawAngleDeg
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                            collected.add(
-                                VideoTrackedKeyframe(
-                                    timestampMs = tMs,
-                                    groups = groups,
-                                    colorsByGroupId = colorMap
+                        } else {
+                            g
+                        }
+                    )
+                }
+                coordinators.keys.toList().forEach { id ->
+                    if (id !in seenIds) {
+                        val held = coordinators[id]?.step(id, null, tMs)
+                        if (held == null) {
+                            coordinators.remove(id)
+                        } else {
+                            outGroups.add(
+                                GroupedBlurRegion(
+                                    groupId = id,
+                                    memberIds = listOf(id),
+                                    bounds = held.unifiedBounds,
+                                    contour = held.contour,
+                                    isOverrideLingerieBody = held.isOverrideLingerieBody,
+                                    velocityX = held.velocityX,
+                                    velocityY = held.velocityY,
+                                    rollAngleDeg = held.rollAngleDeg,
+                                    yawAngleDeg = held.yawAngleDeg
                                 )
                             )
-                            if (collected.size == 1 || collected.size % 3 == 0) {
-                                val snapshot = collected.toList()
-                                withContext(Dispatchers.Main) {
-                                    _studioState.value = _studioState.value.copy(
-                                        videoTimeline = snapshot,
-                                        isAnalyzingVideo = true
-                                    )
-                                }
-                            }
-                        } finally {
-                            if (!scaled.isRecycled) scaled.recycle()
                         }
                     }
-                    collected.toList()
-                } catch (_: Throwable) {
-                    collected.toList()
-                } finally {
-                    runCatching { retriever.release() }
                 }
+                auditCadence.pruneMissingTracks(seenIds)
+                auditCadence.recordDeepAudit(tMs, seenIds)
+                lumaInfo?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
+                cachedGroups = outGroups
+                outGroups
+            } else {
+                val shifted = ArrayList<GroupedBlurRegion>(cachedGroups.size)
+                for (g in cachedGroups) {
+                    val disp = if (lumaInfo != null) {
+                        opticalFlow.trackDisplacement(lumaInfo.first, lumaInfo.second.first, lumaInfo.second.second, g.bounds)
+                    } else {
+                        com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.FrameDisplacement(0f, 0f, 0f)
+                    }
+                    val movedBounds = opticalFlow.shiftRect(g.bounds, disp)
+                    val coord = coordinators.getOrPut(g.groupId) {
+                        com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator(holdTimeoutMs = 110L)
+                    }
+                    val stepped = coord.step(
+                        trackId = g.groupId,
+                        detectedBounds = movedBounds,
+                        nowMs = tMs,
+                        isOverrideLingerieBody = g.isOverrideLingerieBody,
+                        rollAngleDeg = g.rollAngleDeg,
+                        yawAngleDeg = g.yawAngleDeg,
+                        contour = com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator.transformContour(
+                            g.contour, g.bounds, movedBounds
+                        )
+                    )
+                    val finalBounds = stepped?.unifiedBounds ?: movedBounds
+                    shifted.add(
+                        g.copy(
+                            bounds = finalBounds,
+                            contour = stepped?.contour ?: com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator.transformContour(
+                                g.contour, g.bounds, finalBounds
+                            ),
+                            velocityX = stepped?.velocityX ?: g.velocityX,
+                            velocityY = stepped?.velocityY ?: g.velocityY
+                        )
+                    )
+                }
+                lumaInfo?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
+                cachedGroups = shifted
+                shifted
             }
-            _studioState.value = _studioState.value.copy(
-                videoTimeline = analyzed,
-                isAnalyzingVideo = false,
-                message = if (analyzed.isNotEmpty()) {
-                    "تتبع الفيديو جاهز (${analyzed.size} إطار مرجعي) • تصدير MP4 متواصل بقناع الوسيط"
-                } else {
-                    "لم يتم رصد وجوه مطابقة للفلتر في الفيديو"
-                }
-            )
         }
     }
 
@@ -670,36 +671,27 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         if (activeVideoUri != null) {
             val activeSettings = settings.value
             viewModelScope.launch {
-                val pendingJob = videoAnalysisJob
-                if (pendingJob?.isActive == true) {
-                    _studioState.value = _studioState.value.copy(
-                        isProcessing = true,
-                        isExportingVideo = true,
-                        videoExportProgress = 0,
-                        message = "جارٍ استكمال تتبع الإطارات قبل تصدير الفيديو..."
-                    )
-                    pendingJob.join()
-                }
                 val latestState = _studioState.value
-                val timeline = latestState.videoTimeline
                 _studioState.value = latestState.copy(
                     isProcessing = true,
                     isExportingVideo = true,
                     videoExportProgress = 0,
-                    message = "جارٍ تصدير وحفظ الفيديو المموّه MP4 (0%)..."
+                    message = "جارٍ التصدير بمرور واحد إلى MP4 (0%)..."
                 )
+                val singlePassTracker = buildSinglePassVideoTracker(activeSettings)
                 val savedUri = withContext(Dispatchers.IO) {
                     BlurredVideoExporter.exportAndSaveToGalleryUri(
                         context = getApplication(),
                         sourceUri = activeVideoUri,
-                        timeline = timeline,
+                        timeline = emptyList(),
                         blurStyle = activeSettings.blurStyle,
                         intensity = if (latestState.hasOverride) 1.0f else activeSettings.blurIntensity,
                         grayscale = activeSettings.grayscaleBlur,
+                        liveFrameTracker = singlePassTracker,
                         onProgress = { pct ->
                             _studioState.value = _studioState.value.copy(
                                 videoExportProgress = pct,
-                                message = "جارٍ تصدير وحفظ الفيديو المموّه MP4 ($pct%)..."
+                                message = "جارٍ التصدير بمرور واحد إلى MP4 ($pct%)..."
                             )
                         }
                     )
@@ -709,7 +701,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     isExportingVideo = false,
                     videoExportProgress = if (savedUri != null) 100 else 0,
                     message = if (savedUri != null) {
-                        "تم حفظ الفيديو المموّه كاملاً (.mp4) في المعرض (Movies/GhaddAlBasar)"
+                        "تم حفظ الفيديو المموّه كاملاً (.mp4) بمرور واحد في المعرض"
                     } else {
                         "تعذر تصدير الفيديو المموّه على هذا الجهاز"
                     }
@@ -749,23 +741,14 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         if (activeVideoUri != null) {
             val activeSettings = settings.value
             viewModelScope.launch {
-                val pendingJob = videoAnalysisJob
-                if (pendingJob?.isActive == true) {
-                    _studioState.value = _studioState.value.copy(
-                        isProcessing = true,
-                        isExportingVideo = true,
-                        videoExportProgress = 0,
-                        message = "جارٍ استكمال تتبع الفيديو قبل المشاركة..."
-                    )
-                    pendingJob.join()
-                }
                 val latestState = _studioState.value
                 _studioState.value = latestState.copy(
                     isProcessing = true,
                     isExportingVideo = true,
                     videoExportProgress = 0,
-                    message = "جارٍ تجهيز ملف MP4 المموّه للمشاركة (0%)..."
+                    message = "جارٍ تجهيز ملف MP4 بمرور واحد للمشاركة (0%)..."
                 )
+                val singlePassTracker = buildSinglePassVideoTracker(activeSettings)
                 val sharedUri = withContext(Dispatchers.IO) {
                     runCatching {
                         val dir = File(context.cacheDir, "shared").apply { mkdirs() }
@@ -774,14 +757,15 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                             context = getApplication(),
                             sourceUri = activeVideoUri,
                             outputFile = outFile,
-                            timeline = latestState.videoTimeline,
+                            timeline = emptyList(),
                             blurStyle = activeSettings.blurStyle,
                             intensity = if (latestState.hasOverride) 1.0f else activeSettings.blurIntensity,
                             grayscale = activeSettings.grayscaleBlur,
+                            liveFrameTracker = singlePassTracker,
                             onProgress = { pct ->
                                 _studioState.value = _studioState.value.copy(
                                     videoExportProgress = pct,
-                                    message = "جارٍ تجهيز ملف MP4 المموّه للمشاركة ($pct%)..."
+                                    message = "جارٍ تجهيز ملف MP4 بمرور واحد للمشاركة ($pct%)..."
                                 )
                             }
                         )

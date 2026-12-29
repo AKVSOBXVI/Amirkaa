@@ -50,6 +50,7 @@ object BlurredVideoExporter {
         blurStyle: BlurStyle = BlurStyle.GAUSSIAN,
         intensity: Float = 0.85f,
         grayscale: Boolean = false,
+        liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)? = null,
         onProgress: (Int) -> Unit = {}
     ): Boolean = exportAndSaveToGalleryUri(
         context = context,
@@ -58,6 +59,7 @@ object BlurredVideoExporter {
         blurStyle = blurStyle,
         intensity = intensity,
         grayscale = grayscale,
+        liveFrameTracker = liveFrameTracker,
         onProgress = onProgress
     ) != null
 
@@ -68,6 +70,7 @@ object BlurredVideoExporter {
         blurStyle: BlurStyle = BlurStyle.GAUSSIAN,
         intensity: Float = 0.85f,
         grayscale: Boolean = false,
+        liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)? = null,
         onProgress: (Int) -> Unit = {}
     ): Uri? {
         val outDir = File(context.cacheDir, "processed").apply { mkdirs() }
@@ -81,6 +84,7 @@ object BlurredVideoExporter {
                 blurStyle = blurStyle,
                 intensity = intensity,
                 grayscale = grayscale,
+                liveFrameTracker = liveFrameTracker,
                 onProgress = onProgress
             )
             if (!encoded || !tempOut.exists() || tempOut.length() <= 0L) {
@@ -100,6 +104,7 @@ object BlurredVideoExporter {
         blurStyle: BlurStyle = BlurStyle.GAUSSIAN,
         intensity: Float = 0.85f,
         grayscale: Boolean = false,
+        liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)? = null,
         onProgress: (Int) -> Unit = {}
     ): Boolean {
         val colorFormat = selectPreferredYuvColorFormat()
@@ -113,6 +118,7 @@ object BlurredVideoExporter {
                 intensity = intensity,
                 grayscale = grayscale,
                 colorFormat = colorFormat,
+                liveFrameTracker = liveFrameTracker,
                 onProgress = onProgress
             )
             if (ok && outputFile.exists() && outputFile.length() > 0L) {
@@ -128,6 +134,7 @@ object BlurredVideoExporter {
             blurStyle = blurStyle,
             intensity = intensity,
             grayscale = grayscale,
+            liveFrameTracker = liveFrameTracker,
             onProgress = onProgress
         )
     }
@@ -159,6 +166,7 @@ object BlurredVideoExporter {
         intensity: Float,
         grayscale: Boolean,
         colorFormat: Int,
+        liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)?,
         onProgress: (Int) -> Unit
     ): Boolean {
         val retriever = MediaMetadataRetriever()
@@ -234,7 +242,11 @@ object BlurredVideoExporter {
                     val raw = retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
                         ?: retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         ?: continue
-                    val (groups, _) = interpolateVideoMasks(timeline, tMs)
+                    val groups = if (liveFrameTracker != null) {
+                        liveFrameTracker(raw, tMs)
+                    } else {
+                        interpolateVideoMasks(timeline, tMs).first
+                    }
                     val blurredFrame = if (groups.isNotEmpty()) {
                         BlurRenderer.renderGroupedMasks(
                             source = raw,
@@ -316,6 +328,7 @@ object BlurredVideoExporter {
         blurStyle: BlurStyle,
         intensity: Float,
         grayscale: Boolean,
+        liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)?,
         onProgress: (Int) -> Unit
     ): Boolean {
         val retriever = MediaMetadataRetriever()
@@ -392,7 +405,11 @@ object BlurredVideoExporter {
                 val raw = retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
                     ?: retriever.getFrameAtTime(tMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     ?: continue
-                val (groups, _) = interpolateVideoMasks(timeline, tMs)
+                val groups = if (liveFrameTracker != null) {
+                    liveFrameTracker(raw, tMs)
+                } else {
+                    interpolateVideoMasks(timeline, tMs).first
+                }
                 val blurredFrame = if (groups.isNotEmpty()) {
                     BlurRenderer.renderGroupedMasks(
                         source = raw,
