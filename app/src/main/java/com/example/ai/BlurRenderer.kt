@@ -130,6 +130,7 @@ object BlurRenderer {
                 renderMode = renderMode,
                 isMergedGroup = group.isMergedGroup,
                 rollAngleDeg = group.rollAngleDeg,
+                yawAngleDeg = group.yawAngleDeg,
                 isSmartLocked = group.isSmartLocked,
                 excludeBeard = group.excludeBeard,
                 isFullBody = group.isFullBody || group.isOverrideLingerieBody
@@ -230,12 +231,12 @@ object BlurRenderer {
             val cw = safeW.coerceAtMost(source.width - cl)
             val ch = safeH.coerceAtMost(source.height - ct)
             if (cw >= 6 && ch >= 6) {
-                var sumR = 0f
-                var sumG = 0f
-                var sumB = 0f
-                var weightSum = 0f
+                val rSamples = FloatArray(25)
+                val gSamples = FloatArray(25)
+                val bSamples = FloatArray(25)
+                var sampleCount = 0
 
-                // Sample cheek/temple ring and forehead band, skipping central dark eye/mouth core.
+                // Collect surrounding cheek/temple ring and forehead band, skipping central dark eye/mouth core.
                 val ys = intArrayOf(
                     ct + (ch * 0.14f).roundToInt(),
                     ct + (ch * 0.22f).roundToInt(),
@@ -261,26 +262,28 @@ object BlurRenderer {
                         val g = Color.green(px).toFloat()
                         val b = Color.blue(px).toFloat()
                         val luma = 0.299f * r + 0.587f * g + 0.114f * b
-                        // Favor realistic mid/warm skin-tone pixels; de-weight very dark hair or blown highlights.
-                        if (luma in 48f..238f) {
-                            val warmthBonus = if (r >= g && g >= b * 0.88f) 1.6f else 0.7f
-                            sumR += r * warmthBonus
-                            sumG += g * warmthBonus
-                            sumB += b * warmthBonus
-                            weightSum += warmthBonus
+                        // Reject very dark hair/hat shadows and blown highlights so median locks onto true skin tone.
+                        if (luma in 56f..238f && sampleCount < rSamples.size) {
+                            rSamples[sampleCount] = r
+                            gSamples[sampleCount] = g
+                            bSamples[sampleCount] = b
+                            sampleCount++
                         }
                     }
                 }
-                if (weightSum > 0f) {
-                    val skinR = (sumR / weightSum).coerceIn(88f, 152f)
-                    val skinG = (sumG / weightSum).coerceIn(76f, 138f)
-                    val skinB = (sumB / weightSum).coerceIn(68f, 128f)
-                    // Blend surrounding skin tone + subtle ambient lighting shadow depth with warm earthy base.
+                if (sampleCount > 0) {
+                    val skinR = computeMedian(rSamples, sampleCount).coerceIn(88f, 152f)
+                    val skinG = computeMedian(gSamples, sampleCount).coerceIn(76f, 138f)
+                    val skinB = computeMedian(bSamples, sampleCount).coerceIn(68f, 128f)
+                    // Blend surrounding median skin tone + subtle ambient lighting shadow depth with warm earthy base.
                     val avgSkinLuma = 0.299f * skinR + 0.587f * skinG + 0.114f * skinB
                     val shadowTint = if (avgSkinLuma < 118f) 0.94f else 1.0f
                     rOut = (skinR * 0.48f + BASE_HAZE_R * 0.52f) * shadowTint
                     gOut = (skinG * 0.48f + BASE_HAZE_G * 0.52f) * shadowTint
                     bOut = (skinB * 0.48f + BASE_HAZE_B * 0.52f) * shadowTint
+                    // Preserve warm earthy harmony (r >= g >= b).
+                    if (gOut > rOut) gOut = rOut
+                    if (bOut > gOut) bOut = gOut
                 }
             }
         }
@@ -294,6 +297,15 @@ object BlurRenderer {
             gOut.roundToInt().coerceIn(0, 255),
             bOut.roundToInt().coerceIn(0, 255)
         )
+    }
+
+    private fun computeMedian(values: FloatArray, count: Int): Float {
+        if (count <= 0) return 0f
+        if (count == 1) return values[0]
+        val copy = values.copyOf(count)
+        copy.sort()
+        val mid = count / 2
+        return if (count % 2 == 1) copy[mid] else (copy[mid - 1] + copy[mid]) * 0.5f
     }
 
     /**
@@ -398,15 +410,39 @@ object BlurRenderer {
     const val FULL_BODY_BOTTOM_EXPAND_RATIO = 0.04f
 
     /**
-     * Builds a smooth feathered unit-circle [RadialGradient] transformed to cover [ovalRect]
-     * and rotated around its center by [rollAngleDeg]:
-     * - Inner core (`0.00..0.78`): 100% opaque uniform brownish-gray (completely hides all facial features).
-     * - Outer band (`0.78..1.00`): silky smooth transition to transparent with zero lines or halos.
+     * Computes an explicit affine transformation [Matrix] mapping unit-circle mask space
+     * to exact pixel-space face position `(cx, cy)`, size `(rx, ry)`, yaw foreshortening,
+     * and roll tilt so Media Mode masks follow every face motion without slipping or freezing.
+     */
+    fun buildFaceAffineMatrix(
+        ovalRect: RectF,
+        rollAngleDeg: Float,
+        yawAngleDeg: Float = 0f
+    ): Matrix {
+        val safeYaw = if (yawAngleDeg.isFinite()) yawAngleDeg.coerceIn(-60f, 60f) else 0f
+        val yawScaleX = kotlin.math.cos(Math.toRadians(safeYaw.toDouble())).toFloat().coerceIn(0.78f, 1.0f)
+        val rx = (ovalRect.width() * 0.5f * yawScaleX).coerceAtLeast(1f)
+        val ry = (ovalRect.height() * 0.5f).coerceAtLeast(1f)
+        val matrix = Matrix()
+        matrix.postScale(rx, ry)
+        if (rollAngleDeg.isFinite() && abs(rollAngleDeg) >= 1.5f) {
+            matrix.postRotate(rollAngleDeg.coerceIn(-45f, 45f))
+        }
+        matrix.postTranslate(ovalRect.centerX(), ovalRect.centerY())
+        return matrix
+    }
+
+    /**
+     * Builds a smooth feathered unit-circle [RadialGradient] transformed via [buildFaceAffineMatrix]
+     * to cover [ovalRect] seamlessly with zero lines, halos, or isolated nose spots:
+     * - Inner core (`0.00..0.82`): 100% opaque uniform earthy/skin-toned haze.
+     * - Outer band (`0.82..1.00`): silky smooth radial feather fading to transparent.
      */
     fun createSoftUniformOvalShader(
         ovalRect: RectF,
         rollAngleDeg: Float,
-        rgbColor: Int
+        rgbColor: Int,
+        yawAngleDeg: Float = 0f
     ): Shader {
         val r = Color.red(rgbColor)
         val g = Color.green(rgbColor)
@@ -426,39 +462,41 @@ object BlurRenderer {
             floatArrayOf(0f, OVAL_SOLID_CORE_STOP, 0.88f, 0.94f, 0.98f, 1f),
             Shader.TileMode.CLAMP
         )
-        val matrix = Matrix()
-        val rx = (ovalRect.width() * 0.5f).coerceAtLeast(1f)
-        val ry = (ovalRect.height() * 0.5f).coerceAtLeast(1f)
-        matrix.postScale(rx, ry)
-        if (abs(rollAngleDeg) >= 1.5f) {
-            matrix.postRotate(rollAngleDeg.coerceIn(-45f, 45f))
-        }
-        matrix.postTranslate(ovalRect.centerX(), ovalRect.centerY())
-        shader.setLocalMatrix(matrix)
+        shader.setLocalMatrix(buildFaceAffineMatrix(ovalRect, rollAngleDeg, yawAngleDeg))
         return shader
     }
 
     /**
      * Draws a complete uniform hazy brownish-gray oval mask with smooth feathered edges onto [canvas].
-     * Shared identically by both [BlurRenderer] (photos/video/capture) and `ScreenShieldService`.
+     * Shared identically by [BlurRenderer] (photos/video/capture), `LiveVideoMaskOverlayView`, and `ScreenShieldService`.
      */
     fun drawUniformHazyOval(
         canvas: Canvas,
         ovalRect: RectF,
         rollAngleDeg: Float,
         rgbColor: Int,
-        paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG),
+        yawAngleDeg: Float = 0f
     ) {
         if (ovalRect.width() <= 2f || ovalRect.height() <= 2f) return
         val prevShader = paint.shader
         val prevMask = paint.maskFilter
+        val safeYaw = if (yawAngleDeg.isFinite()) yawAngleDeg.coerceIn(-60f, 60f) else 0f
+        val yawScaleX = kotlin.math.cos(Math.toRadians(safeYaw.toDouble())).toFloat().coerceIn(0.78f, 1.0f)
         paint.maskFilter = null
         paint.style = Paint.Style.FILL
-        // Keep shader axis-aligned in ovalRect space; canvas.rotate handles both shape and shader together.
-        paint.shader = createSoftUniformOvalShader(ovalRect, 0f, rgbColor)
-        if (abs(rollAngleDeg) >= 1.5f) {
+        // Keep shader axis-aligned in ovalRect space; canvas transform handles both shape & gradient symmetrically.
+        paint.shader = createSoftUniformOvalShader(ovalRect, 0f, rgbColor, 0f)
+        val applyTilt = abs(rollAngleDeg) >= 1.5f
+        val applyYaw = yawScaleX < 0.995f
+        if (applyTilt || applyYaw) {
             canvas.save()
-            canvas.rotate(rollAngleDeg.coerceIn(-45f, 45f), ovalRect.centerX(), ovalRect.centerY())
+            if (applyTilt) {
+                canvas.rotate(rollAngleDeg.coerceIn(-45f, 45f), ovalRect.centerX(), ovalRect.centerY())
+            }
+            if (applyYaw) {
+                canvas.scale(yawScaleX, 1f, ovalRect.centerX(), ovalRect.centerY())
+            }
             canvas.drawOval(ovalRect, paint)
             canvas.restore()
         } else {
@@ -732,6 +770,7 @@ object BlurRenderer {
         renderMode: BlurRenderMode,
         isMergedGroup: Boolean,
         rollAngleDeg: Float = 0f,
+        yawAngleDeg: Float = 0f,
         isSmartLocked: Boolean = false,
         excludeBeard: Boolean = false,
         isFullBody: Boolean = false
@@ -762,8 +801,8 @@ object BlurRenderer {
             return
         }
 
-        // Media Mode (MEDIATOR_CONTOUR) -> organic/oval soft feathered skin-tone-sampled hazy mask
-        // covering brows, eyes, nose, and mouth while leaving hair, beard, and background outside.
+        // Media Mode (MEDIATOR_CONTOUR) -> full forehead-to-chin organic/oval feathered median-skin-tone mask
+        // covering brows, eyes, nose, mouth, and chin while leaving hair, beard, hat, and background outside.
         if (style == BlurStyle.GAUSSIAN || style == BlurStyle.FROSTED_SOLID) {
             val rgbColor = computeSkinToneHazeColor(
                 source = source,
@@ -780,9 +819,9 @@ object BlurRenderer {
                 excludeBeard = excludeBeard
             )
             if (contour.size >= 3) {
-                drawOrganicFeatheredContour(canvas, source, contour, ovalRect, rgbColor, rollAngleDeg)
+                drawOrganicFeatheredContour(canvas, source, contour, ovalRect, rgbColor, rollAngleDeg, yawAngleDeg)
             } else {
-                drawUniformHazyOval(canvas, ovalRect, rollAngleDeg, rgbColor)
+                drawUniformHazyOval(canvas, ovalRect, rollAngleDeg, rgbColor, yawAngleDeg = yawAngleDeg)
             }
             return
         }
@@ -933,7 +972,8 @@ object BlurRenderer {
         normContour: List<PointF>,
         clampOval: RectF,
         rgbColor: Int,
-        rollAngleDeg: Float
+        rollAngleDeg: Float,
+        yawAngleDeg: Float = 0f
     ) {
         val w = source.width.toFloat()
         val h = source.height.toFloat()
@@ -944,26 +984,34 @@ object BlurRenderer {
                 (pt.y * h).coerceIn(clampOval.top, clampOval.bottom)
             )
         }
-        if (pxPoints.size < 3) {
-            drawUniformHazyOval(canvas, clampOval, rollAngleDeg, rgbColor)
+        // Always anchor full forehead-to-chin feathered oval so tight/partial contours NEVER collapse to a nose spot.
+        drawUniformHazyOval(canvas, clampOval, rollAngleDeg, rgbColor, yawAngleDeg = yawAngleDeg)
+        if (pxPoints.size < 6) return
+
+        // Only blend contour refinement when its span actually encompasses the face (prevents isolated nose blotches).
+        val minX = pxPoints.minOf { it.x }
+        val maxX = pxPoints.maxOf { it.x }
+        val minY = pxPoints.minOf { it.y }
+        val maxY = pxPoints.maxOf { it.y }
+        if ((maxX - minX) < clampOval.width() * 0.55f || (maxY - minY) < clampOval.height() * 0.55f) {
             return
         }
+
         val featherPx = (min(clampOval.width(), clampOval.height()) * 0.19f).coerceIn(7f, 42f)
         val path = Path()
         buildSmoothClosedContourPath(
             points = pxPoints,
             centerX = clampOval.centerX(),
             centerY = clampOval.centerY(),
-            scaleX = 0.94f,
-            scaleY = 0.96f,
+            scaleX = 0.96f,
+            scaleY = 0.98f,
             outPath = path
         )
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(255, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
+            color = Color.argb(235, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
             setStyle(Paint.Style.FILL)
             runCatching { maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
         }
-        // Draw ONLY the smooth feathered organic contour so hair, beard, and background stay excluded.
         canvas.drawPath(path, paint)
     }
 

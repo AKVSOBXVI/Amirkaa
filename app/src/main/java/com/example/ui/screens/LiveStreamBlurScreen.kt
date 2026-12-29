@@ -213,7 +213,9 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
                 BlurRenderer.drawSmartLockChrome(canvas, boxRect, if (group.isMergedGroup) 0f else tilt)
             } else {
                 val oval = BlurRenderer.computeForeheadToChinOvalRect(rectPx, vw, vh, group.excludeBeard)
-                if (group.contour.size >= 3) {
+                val yaw = group.yawAngleDeg.coerceIn(-60f, 60f)
+                BlurRenderer.drawUniformHazyOval(canvas, oval, tilt, rgb, ovalPaint, yawAngleDeg = yaw)
+                if (group.contour.size >= 6) {
                     val pxPoints = group.contour.mapNotNull { pt ->
                         if (!pt.x.isFinite() || !pt.y.isFinite()) null
                         else PointF(
@@ -221,25 +223,29 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
                             (pt.y * vh).coerceIn(oval.top, oval.bottom)
                         )
                     }
-                    if (pxPoints.size >= 3) {
-                        val featherPx = (min(oval.width(), oval.height()) * 0.18f).coerceIn(7f, 38f)
-                        BlurRenderer.buildSmoothClosedContourPath(
-                            points = pxPoints,
-                            centerX = oval.centerX(),
-                            centerY = oval.centerY(),
-                            scaleX = 0.94f,
-                            scaleY = 0.96f,
-                            outPath = contourPath
-                        )
-                        contourPaint.color = Color.argb(255, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
-                        runCatching {
-                            contourPaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL)
+                    if (pxPoints.size >= 6) {
+                        val minX = pxPoints.minOf { it.x }
+                        val maxX = pxPoints.maxOf { it.x }
+                        val minY = pxPoints.minOf { it.y }
+                        val maxY = pxPoints.maxOf { it.y }
+                        if ((maxX - minX) >= oval.width() * 0.55f && (maxY - minY) >= oval.height() * 0.55f) {
+                            val featherPx = (min(oval.width(), oval.height()) * 0.19f).coerceIn(7f, 42f)
+                            BlurRenderer.buildSmoothClosedContourPath(
+                                points = pxPoints,
+                                centerX = oval.centerX(),
+                                centerY = oval.centerY(),
+                                scaleX = 0.96f,
+                                scaleY = 0.98f,
+                                outPath = contourPath
+                            )
+                            contourPaint.color = Color.argb(235, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                            runCatching {
+                                contourPaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL)
+                            }
+                            canvas.drawPath(contourPath, contourPaint)
                         }
-                        canvas.drawPath(contourPath, contourPaint)
-                        continue
                     }
                 }
-                BlurRenderer.drawUniformHazyOval(canvas, oval, tilt, rgb, ovalPaint)
             }
         }
     }

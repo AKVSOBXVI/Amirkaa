@@ -398,4 +398,85 @@ class FaceIdentityTrackingTest {
         out.recycle()
         tiltedOut.recycle()
     }
+
+    @Test
+    fun `median skin tone sampling resists dark hat shadow outlier and preserves warm earthy tone`() {
+        val src = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        val c = Canvas(src)
+        c.drawColor(Color.rgb(214, 178, 152))
+        // Inject harsh dark shadow outlier strip on one edge.
+        c.drawRect(0f, 0f, 18f, 120f, Paint().apply { color = Color.rgb(18, 16, 15) })
+
+        val sampled = BlurRenderer.computeSkinToneHazeColor(src, 0, 0, 120, 120)
+        val r = Color.red(sampled)
+        val g = Color.green(sampled)
+        val b = Color.blue(sampled)
+        assertTrue("Median skin tone must stay warm (r>=g>=b), got rgb($r,$g,$b)", r >= g && g >= b)
+        assertTrue("Dark outlier must not drag R below mid warm tone, got $r", r in 115..145)
+        src.recycle()
+    }
+
+    @Test
+    fun `face affine matrix encodes translation scale roll and yaw foreshortening`() {
+        val oval = RectF(100f, 80f, 220f, 240f)
+        val mNeutral = BlurRenderer.buildFaceAffineMatrix(oval, rollAngleDeg = 0f, yawAngleDeg = 0f)
+        val ptCenter = floatArrayOf(0f, 0f)
+        val ptRight = floatArrayOf(1f, 0f)
+        mNeutral.mapPoints(ptCenter)
+        mNeutral.mapPoints(ptRight)
+        assertEquals(oval.centerX(), ptCenter[0], 0.5f)
+        assertEquals(oval.centerY(), ptCenter[1], 0.5f)
+        assertEquals(oval.right, ptRight[0], 0.5f)
+
+        val mYaw = BlurRenderer.buildFaceAffineMatrix(oval, rollAngleDeg = 0f, yawAngleDeg = 38f)
+        val ptYawRight = floatArrayOf(1f, 0f)
+        mYaw.mapPoints(ptYawRight)
+        val yawHalfW = ptYawRight[0] - oval.centerX()
+        assertTrue("Yaw rotation must foreshorten horizontal width, got $yawHalfW vs ${oval.width() * 0.5f}", yawHalfW < oval.width() * 0.5f)
+        assertTrue("Yaw foreshortening must stay bounded (>= 0.78x)", yawHalfW >= oval.width() * 0.5f * 0.77f)
+    }
+
+    @Test
+    fun `sparse nose contour never collapses media mode mask into an isolated nose spot`() {
+        val w = 300
+        val h = 360
+        val src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(src)
+        c.drawColor(Color.rgb(218, 182, 158))
+        val faceNorm = RectF(0.30f, 0.25f, 0.70f, 0.72f)
+        // High-contrast eye and mouth landmarks far from the nose.
+        c.drawCircle(126f, 150f, 10f, Paint().apply { color = Color.rgb(10, 10, 12) })
+        c.drawCircle(174f, 150f, 10f, Paint().apply { color = Color.rgb(10, 10, 12) })
+        c.drawRect(132f, 212f, 168f, 224f, Paint().apply { color = Color.rgb(188, 42, 46) })
+
+        // Deliberately pass a tiny contour concentrated only around the nose center.
+        val tinyNoseContour = listOf(
+            android.graphics.PointF(0.48f, 0.48f),
+            android.graphics.PointF(0.52f, 0.48f),
+            android.graphics.PointF(0.52f, 0.52f),
+            android.graphics.PointF(0.48f, 0.52f)
+        )
+        val frame = SingleLayerFrame(
+            trackId = "nose1",
+            unifiedBounds = faceNorm,
+            contour = tinyNoseContour
+        )
+        val groups = MultiPersonMaskGrouper.groupSingleLayerFrames(listOf(frame))
+        val out = BlurRenderer.renderGroupedMasks(
+            source = src,
+            groups = groups,
+            style = BlurStyle.GAUSSIAN,
+            intensity = 0.90f,
+            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+        )
+
+        val eyePx = out.getPixel(126, 150)
+        val nosePx = out.getPixel(150, 180)
+        val mouthPx = out.getPixel(150, 218)
+        assertEquals("Left eye must stay fully occluded even with nose-only contour", nosePx, eyePx)
+        assertEquals("Mouth must stay fully occluded even with nose-only contour", nosePx, mouthPx)
+
+        src.recycle()
+        out.recycle()
+    }
 }
