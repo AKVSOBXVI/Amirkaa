@@ -822,4 +822,76 @@ class SmartLockAndAudioGuardTest {
         assertTrue(com.example.data.SettingsBackupManager.decodeProfile("{not-valid-json").isFailure)
         assertTrue(com.example.data.SettingsBackupManager.decodeProfile("{\"schemaVersion\":99}").isFailure)
     }
+
+    @Test
+    fun `first frame fast path blurs provisionally across all filter modes and honors immediate override`() {
+        val controller = com.example.shared.FirstFrameFastPathController()
+        val modes = listOf(
+            com.example.domain.model.PersonFilter.WOMEN_ONLY,
+            com.example.domain.model.PersonFilter.MEN_ONLY,
+            com.example.domain.model.PersonFilter.WOMEN_AND_MEN
+        )
+        // Frame 0: unseen face gets immediate provisional blur across ALL 3 modes.
+        for ((idx, mode) in modes.withIndex()) {
+            val id = "new_$idx"
+            assertEquals(
+                "Mode $mode must emit immediate provisional blur on first frame",
+                com.example.shared.FastPathDecision.BLUR_PROVISIONALLY,
+                controller.evaluate(
+                    trackId = id,
+                    personFilter = mode,
+                    isOverrideLingerieBody = false,
+                    stage1DecisionReady = false,
+                    stage1ShouldBlur = false
+                )
+            )
+        }
+
+        // Mandatory override locks immediately even in MEN_ONLY with stage1 not yet ready.
+        assertEquals(
+            com.example.shared.FastPathDecision.BLUR_CONFIRMED,
+            controller.evaluate(
+                trackId = "override_1",
+                personFilter = com.example.domain.model.PersonFilter.MEN_ONLY,
+                isOverrideLingerieBody = true,
+                stage1DecisionReady = false,
+                stage1ShouldBlur = false
+            )
+        )
+
+        // Stage-1 confirms non-target -> skips until track leaves.
+        assertEquals(
+            com.example.shared.FastPathDecision.SKIP_CONFIRMED_NON_TARGET,
+            controller.evaluate(
+                trackId = "new_0",
+                personFilter = com.example.domain.model.PersonFilter.WOMEN_ONLY,
+                isOverrideLingerieBody = false,
+                stage1DecisionReady = true,
+                stage1ShouldBlur = false
+            )
+        )
+        assertEquals(
+            com.example.shared.FastPathDecision.SKIP_CONFIRMED_NON_TARGET,
+            controller.evaluate(
+                trackId = "new_0",
+                personFilter = com.example.domain.model.PersonFilter.WOMEN_ONLY,
+                isOverrideLingerieBody = false,
+                stage1DecisionReady = false,
+                stage1ShouldBlur = false
+            )
+        )
+
+        // Pruning departed tracks clears cached decision so a returning face gets provisional blur again.
+        controller.pruneMissingTracks(emptySet())
+        assertEquals(
+            com.example.shared.FastPathDecision.BLUR_PROVISIONALLY,
+            controller.evaluate(
+                trackId = "new_0",
+                personFilter = com.example.domain.model.PersonFilter.WOMEN_ONLY,
+                isOverrideLingerieBody = false,
+                stage1DecisionReady = false,
+                stage1ShouldBlur = false
+            )
+        )
+    }
 }

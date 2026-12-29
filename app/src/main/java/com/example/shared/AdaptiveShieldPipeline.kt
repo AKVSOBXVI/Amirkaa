@@ -127,3 +127,62 @@ class HoldLockAbsenceController(
         const val DEFAULT_CONFIRM_MISS_AUDITS = 2
     }
 }
+
+/**
+ * Result of the Zero-Delay First-Frame Fast-Path evaluator shared with iOS.
+ */
+enum class FastPathDecision {
+    BLUR_PROVISIONALLY,
+    BLUR_CONFIRMED,
+    SKIP_CONFIRMED_NON_TARGET
+}
+
+/**
+ * Zero-Delay First Frame provisional blur controller (Two-Stage Fast-Path + 1800ms Confirmation):
+ * - On the VERY FIRST frame a face appears, emits an immediate provisional blur mask (zero wait!)
+ *   across ALL three modes (`WOMEN_ONLY`, `MEN_ONLY`, `WOMEN_AND_MEN`).
+ * - Immediately locks `BLUR_CONFIRMED` when `OVERRIDE_LINGERIE_BODY = 1.0f` is flagged or when
+ *   Stage-1 fast facial/beard audit decides.
+ * - Retains confirmed decisions silently across calm Stage-2 `1800ms` background audits and prunes
+ *   departed IDs so returning subjects are evaluated fresh.
+ */
+class FirstFrameFastPathController {
+    private val confirmedDecisions = HashMap<String, FastPathDecision>()
+
+    fun evaluate(
+        trackId: String,
+        personFilter: com.example.domain.model.PersonFilter,
+        isOverrideLingerieBody: Boolean,
+        stage1DecisionReady: Boolean,
+        stage1ShouldBlur: Boolean
+    ): FastPathDecision {
+        // Mandatory override always blurs instantly with zero delay across every filter mode.
+        if (isOverrideLingerieBody) {
+            confirmedDecisions[trackId] = FastPathDecision.BLUR_CONFIRMED
+            return FastPathDecision.BLUR_CONFIRMED
+        }
+        if (stage1DecisionReady) {
+            val decision = if (stage1ShouldBlur) {
+                FastPathDecision.BLUR_CONFIRMED
+            } else {
+                FastPathDecision.SKIP_CONFIRMED_NON_TARGET
+            }
+            confirmedDecisions[trackId] = decision
+            return decision
+        }
+        confirmedDecisions[trackId]?.let { return it }
+        // Unseen face on frame 0: emit immediate protective blur in the SAME frame across all modes.
+        @Suppress("UNUSED_VARIABLE")
+        val mode = personFilter
+        return FastPathDecision.BLUR_PROVISIONALLY
+    }
+
+    fun pruneMissingTracks(activeIds: Set<String>) {
+        confirmedDecisions.keys.retainAll(activeIds)
+    }
+
+    fun reset() {
+        confirmedDecisions.clear()
+    }
+}
+
