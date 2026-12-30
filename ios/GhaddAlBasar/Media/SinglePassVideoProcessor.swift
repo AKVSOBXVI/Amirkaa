@@ -20,6 +20,7 @@ public final class SinglePassVideoProcessor {
     private let auditCadence = ScreenReadAuditCadenceController()
     private let fastPath = FirstFrameFastPathController()
     private let directLock = KalmanFaceTracker()
+    private let idMatcher = FaceTrackIdentityMatcher()
     private let doubleBuffer = DoubleBufferedTrackStore(graceWindowMs: GhaddAppMeta.trackGraceWindowMs, confirmMissAudits: 2)
     private var trackingRequests: [String: VNTrackObjectRequest] = [:]
 
@@ -72,11 +73,22 @@ public final class SinglePassVideoProcessor {
         return activeConfig
     }
 
+    public func clearAllActiveBlurState() {
+        doubleBuffer.reset()
+        auditCadence.reset()
+        fastPath.reset()
+        directLock.reset()
+        idMatcher.reset()
+        trackingRequests.removeAll()
+    }
+
     public func exportBlurredVideo(
         sourceURL: URL,
         outputURL: URL,
         settings: AppSettings,
         renderMode: BlurRenderMode? = nil,
+        clearBlurOnFinalOutput: Bool = true,
+        onLivePreviewRegions: (([TrackedBlurRegion]) -> Void)? = nil,
         progressHandler: @escaping (Double) -> Void
     ) async throws {
         if FileManager.default.fileExists(atPath: outputURL.path) {
@@ -87,11 +99,12 @@ public final class SinglePassVideoProcessor {
         if let overrideMode = renderMode {
             setRenderModeInPlace(overrideMode)
         }
-        doubleBuffer.reset()
-        auditCadence.reset()
-        fastPath.reset()
-        directLock.reset()
-        trackingRequests.removeAll()
+        clearAllActiveBlurState()
+        defer {
+            // Always clear every active blur/tracking layer after finishing so zero trace remains.
+            clearAllActiveBlurState()
+            onLivePreviewRegions?([])
+        }
 
         let asset = AVURLAsset(url: sourceURL)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -169,14 +182,20 @@ public final class SinglePassVideoProcessor {
                 settings: settings
             )
 
-            // Render layer strictly reads the immutable front buffer + latest live config (zero clear / zero blink / zero reset on switch).
+            // Live preview callback receives the latest tracked regions (Zero-Delay First Frame + 1800ms Hold-Lock).
             let regionsToRender = doubleBuffer.readFrontBuffer()
-            let liveCfg = currentRenderConfig()
-            renderMasksOntoPixelBuffer(
-                pixelBuffer,
-                regions: regionsToRender,
-                config: liveCfg
-            )
+            onLivePreviewRegions?(regionsToRender)
+
+            // Final output: when `clearBlurOnFinalOutput` is true, strip any blur/overlay layer so the
+            // finished video frame shows the original face completely untouched with zero residual trace.
+            if !clearBlurOnFinalOutput {
+                let liveCfg = currentRenderConfig()
+                renderMasksOntoPixelBuffer(
+                    pixelBuffer,
+                    regions: regionsToRender,
+                    config: liveCfg
+                )
+            }
 
             while !videoInput.isReadyForMoreMediaData {
                 try await Task.sleep(nanoseconds: 2_000_000)
@@ -211,19 +230,37 @@ public final class SinglePassVideoProcessor {
     ) {
         let currentFront = doubleBuffer.readFrontBuffer()
         let activeIds = currentFront.map(\.id)
-        let shouldAudit = currentFront.isEmpty || auditCadence.shouldRunDeepAudit(nowMs: nowMs, activeTrackIds: activeIds)
+        let hasUnconfirmed = activeIds.contains { !fastPath.isConfirmed(trackId: $0) }
+        let shouldAudit = currentFront.isEmpty ||
+            hasUnconfirmed ||
+            auditCadence.shouldRunDeepAudit(nowMs: nowMs, activeTrackIds: activeIds)
 
         if shouldAudit {
             let landmarksReq = VNDetectFaceLandmarksRequest()
             try? sequenceHandler.perform([landmarksReq], on: pixelBuffer, orientation: .up)
-            let faces = landmarksReq.results ?? []
+            let rawFaces = (landmarksReq.results ?? []).filter { face in
+                face.confidence >= 0.55 &&
+                face.boundingBox.width >= 0.025 &&
+                face.boundingBox.height >= 0.025
+            }
+            let topLeftRects = rawFaces.map { VisionCoordinateConverter.toTopLeftNormalizedRect($0.boundingBox) }
+            let uniqueIndices = FaceTrackIdentityMatcher.deduplicateRects(topLeftRects, maxIoU: 0.35)
 
             var freshRegions: [TrackedBlurRegion] = []
+            var claimedIds: Set<String> = []
             let activeCfg = currentRenderConfig()
             let activeMode = activeCfg.renderMode
-            for (index, face) in faces.enumerated() {
-                let id = "face_\(index)"
-                let topLeftRect = VisionCoordinateConverter.toTopLeftNormalizedRect(face.boundingBox)
+
+            for idx in uniqueIndices {
+                let face = rawFaces[idx]
+                let topLeftRect = topLeftRects[idx]
+                let id = idMatcher.matchOrAllocateId(
+                    rect: topLeftRect,
+                    existingTracks: currentFront,
+                    claimedIds: claimedIds
+                )
+                claimedIds.insert(id)
+
                 let contour = FaceLandmarkFeatureExtractor.extractFeatureContourTopLeft(from: face)
                 let rollDeg = Float((face.roll?.doubleValue ?? 0) * 180.0 / .pi)
                 let yawDeg = Float((face.yaw?.doubleValue ?? 0) * 180.0 / .pi)
@@ -233,7 +270,7 @@ public final class SinglePassVideoProcessor {
                 let stage1 = FaceLandmarkFeatureExtractor.shouldBlurFace(face: face, settings: settings)
                 let isFirstAppearance = !activeIds.contains(id)
 
-                // Zero-Delay First Frame: emit immediate provisional blur on unseen face frame 0, then confirm cleanly.
+                // Zero-Delay First Frame: emit immediate provisional blur on unseen face frame 0, then confirm on next pass.
                 let decision = fastPath.evaluate(
                     trackId: id,
                     personFilter: settings.personFilter,
@@ -252,10 +289,10 @@ public final class SinglePassVideoProcessor {
                     pitchAngleDeg: pitchDeg,
                     gender: stage1.gender,
                     isOverrideLingerieBody: false,
-                    isFullBody: settings.blurTarget.isFullBodyTarget,
+                    isFullBody: activeCfg.blurTarget.isFullBodyTarget,
                     isSmartLocked: settings.smartLockEnabled && activeMode == .shieldBox,
                     excludeBeard: stage1.excludeBeard,
-                    requiredIntensity: settings.blurIntensity
+                    requiredIntensity: activeCfg.blurIntensity
                 )
                 freshRegions.append(directLock.step(incoming: raw, nowMs: nowMs))
                 trackingRequests[id] = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: face.boundingBox))
@@ -268,28 +305,39 @@ public final class SinglePassVideoProcessor {
             auditCadence.recordDeepAudit(nowMs: nowMs, verifiedIds: retainedIds)
             fastPath.pruneMissingTracks(activeIds: retainedIds)
             directLock.pruneExcept(retainedIds)
+            trackingRequests = trackingRequests.filter { retainedIds.contains($0.key) }
             return
         }
 
         // Fast direct-lock tracking between calm 1800ms background audits (zero free-roam drift).
-        var updated: [TrackedBlurRegion] = []
+        // ONLY refresh lastSeenMs in doubleBuffer for genuinely high-confidence live matches —
+        // never disguise a missed/held fallback as a live detection!
+        var liveUpdated: [TrackedBlurRegion] = []
+        var needsReaudit = false
         for prev in currentFront {
-            if let req = trackingRequests[prev.id] {
-                try? sequenceHandler.perform([req], on: pixelBuffer, orientation: .up)
-                if let obs = req.results?.first as? VNDetectedObjectObservation, obs.confidence > 0.35 {
-                    var next = prev
-                    next.bounds = VisionCoordinateConverter.toTopLeftNormalizedRect(obs.boundingBox)
-                    updated.append(directLock.step(incoming: next, nowMs: nowMs))
-                    req.inputObservation = obs
-                    continue
-                }
+            guard let req = trackingRequests[prev.id] else {
+                needsReaudit = true
+                continue
             }
-            if let held = directLock.heldRegion(id: prev.id, nowMs: nowMs) {
-                updated.append(held)
+            try? sequenceHandler.perform([req], on: pixelBuffer, orientation: .up)
+            if let obs = req.results?.first as? VNDetectedObjectObservation,
+               obs.confidence >= 0.45,
+               obs.boundingBox.width >= 0.025,
+               obs.boundingBox.height >= 0.025 {
+                var next = prev
+                next.bounds = VisionCoordinateConverter.toTopLeftNormalizedRect(obs.boundingBox)
+                liveUpdated.append(directLock.step(incoming: next, nowMs: nowMs))
+                req.inputObservation = obs
+            } else {
+                needsReaudit = true
             }
         }
-        if !updated.isEmpty {
-            doubleBuffer.updateTrackPositionsSilentSwap(updated, nowMs: nowMs)
+        if !liveUpdated.isEmpty {
+            doubleBuffer.updateTrackPositionsSilentSwap(liveUpdated, nowMs: nowMs)
+        }
+        if needsReaudit {
+            // Trigger clean verification on the next frame instead of lingering on an empty track.
+            auditCadence.reset()
         }
     }
 

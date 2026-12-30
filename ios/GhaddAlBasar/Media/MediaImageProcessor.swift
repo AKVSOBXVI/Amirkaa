@@ -131,25 +131,20 @@ public final class MediaImageProcessor {
         renderMode: BlurRenderMode? = nil
     ) -> UIImage {
         let activeMode = renderMode ?? settings.liveRenderMode
-        let baseImage: UIImage
-        if let cropNorm = normalizedCropRect, let cg = image.cgImage {
-            let full = CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
+        guard let uprightFull = normalizedUpCGImage(from: image) else { return image }
+        let cgImage: CGImage
+        if let cropNorm = normalizedCropRect {
+            let full = CGRect(x: 0, y: 0, width: uprightFull.width, height: uprightFull.height)
             let cropPx = CGRect(
                 x: max(0, cropNorm.origin.x * full.width),
                 y: max(0, cropNorm.origin.y * full.height),
                 width: max(2, cropNorm.width * full.width),
                 height: max(2, cropNorm.height * full.height)
             ).intersection(full).integral
-            if let sub = cg.cropping(to: cropPx) {
-                baseImage = UIImage(cgImage: sub, scale: image.scale, orientation: image.imageOrientation)
-            } else {
-                baseImage = image
-            }
+            cgImage = uprightFull.cropping(to: cropPx) ?? uprightFull
         } else {
-            baseImage = image
+            cgImage = uprightFull
         }
-
-        guard let cgImage = normalizedUpCGImage(from: baseImage) else { return baseImage }
         let size = CGSize(width: cgImage.width, height: cgImage.height)
 
         let req = VNDetectFaceLandmarksRequest()

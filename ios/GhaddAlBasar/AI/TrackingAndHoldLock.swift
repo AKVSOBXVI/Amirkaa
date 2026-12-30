@@ -182,12 +182,77 @@ public final class FirstFrameFastPathController {
         return .blurProvisionally
     }
 
+    public func isConfirmed(trackId: String) -> Bool {
+        guard let d = confirmedDecisions[trackId] else { return false }
+        return d == .blurConfirmed || d == .skipConfirmedNonTarget
+    }
+
     public func pruneMissingTracks(activeIds: Set<String>) {
         confirmedDecisions = confirmedDecisions.filter { activeIds.contains($0.key) }
     }
 
     public func reset() {
         confirmedDecisions.removeAll()
+    }
+}
+
+/// Deterministic spatial IoU + center-distance persistent TrackID matcher that prevents
+/// duplicate/phantom locks and avoids swapping IDs when faces appear, disappear, or reorder.
+public final class FaceTrackIdentityMatcher {
+    private var nextId: Int = 1
+
+    public init() {}
+
+    public static func computeIoU(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let inter = a.intersection(b)
+        guard !inter.isNull, inter.width > 0, inter.height > 0 else { return 0 }
+        let interArea = inter.width * inter.height
+        let unionArea = max(1e-6, a.width * a.height + b.width * b.height - interArea)
+        return interArea / unionArea
+    }
+
+    public static func deduplicateRects(_ rects: [CGRect], maxIoU: CGFloat = 0.35) -> [Int] {
+        var kept: [Int] = []
+        var accepted: [CGRect] = []
+        for (idx, rect) in rects.enumerated() {
+            guard rect.width >= 0.025, rect.height >= 0.025 else { continue }
+            let overlaps = accepted.contains { computeIoU(rect, $0) >= maxIoU }
+            if !overlaps {
+                kept.append(idx)
+                accepted.append(rect)
+            }
+        }
+        return kept
+    }
+
+    public func matchOrAllocateId(
+        rect: CGRect,
+        existingTracks: [TrackedBlurRegion],
+        claimedIds: Set<String>
+    ) -> String {
+        var bestId: String?
+        var bestScore: CGFloat = 0
+        for prev in existingTracks where !claimedIds.contains(prev.id) {
+            let iou = Self.computeIoU(rect, prev.bounds)
+            let dist = hypot(rect.midX - prev.bounds.midX, rect.midY - prev.bounds.midY)
+            if iou >= 0.22 || dist <= 0.14 {
+                let score = iou * 2.0 + max(0, 0.20 - dist)
+                if score > bestScore {
+                    bestScore = score
+                    bestId = prev.id
+                }
+            }
+        }
+        if let matched = bestId {
+            return matched
+        }
+        let allocated = "track_\(nextId)"
+        nextId += 1
+        return allocated
+    }
+
+    public func reset() {
+        nextId = 1
     }
 }
 
@@ -330,8 +395,8 @@ public final class KalmanFaceTracker {
         let dy = Float(incoming.bounds.midY - p.bounds.midY)
         let jumpDist = hypot(dx, dy)
 
-        // Direct snap on any real face movement/jump (> 0.025 normalized); micro-damping only to stop pixel shimmer.
-        let alpha: Float = jumpDist >= 0.025 ? 1.0 : 0.82
+        // Faster direct snap on real face movement (> 0.015 normalized); crisp micro-damping only to stop pixel shimmer.
+        let alpha: Float = jumpDist >= 0.015 ? 1.0 : 0.88
         let newCx = Float(p.bounds.midX) + dx * alpha
         let newCy = Float(p.bounds.midY) + dy * alpha
         let newW = Float(p.bounds.width) + Float(incoming.bounds.width - p.bounds.width) * alpha

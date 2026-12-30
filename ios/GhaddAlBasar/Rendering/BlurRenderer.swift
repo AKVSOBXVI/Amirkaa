@@ -291,7 +291,25 @@ public enum GhaddBlurRenderer {
         intensityOverride: Float? = nil
     ) {
         guard !regions.isEmpty else { return }
-        for region in regions {
+        // Deduplicate overlapping regions & reject tiny/empty boxes so chrome never stacks or floats over empty space.
+        let validRegions = regions.filter { $0.bounds.width >= 0.025 && $0.bounds.height >= 0.025 }
+        let uniqueIndices = FaceTrackIdentityMatcher.deduplicateRects(validRegions.map(\.bounds), maxIoU: 0.35)
+        let cleanRegions = uniqueIndices.map { validRegions[$0] }
+        guard !cleanRegions.isEmpty else { return }
+
+        // Select at most ONE primary verified non-held target for Smart Lock corners & "قفل ذكي" badge.
+        let primaryChromeId: String? = showSmartLockChrome
+            ? cleanRegions
+                .filter { $0.isSmartLocked && !$0.isHeldStationary }
+                .max(by: { ($0.bounds.width * $0.bounds.height) < ($1.bounds.width * $1.bounds.height) })?
+                .id
+                ?? cleanRegions
+                    .filter { !$0.isHeldStationary }
+                    .max(by: { ($0.bounds.width * $0.bounds.height) < ($1.bounds.width * $1.bounds.height) })?
+                    .id
+            : nil
+
+        for region in cleanRegions {
             let pxRect = CGRect(
                 x: region.bounds.origin.x * size.width,
                 y: region.bounds.origin.y * size.height,
@@ -307,7 +325,7 @@ public enum GhaddBlurRenderer {
                 : max(0.25, min(1.0, intensityOverride ?? region.requiredIntensity))
 
             // Locked unified references:
-            // - `.shieldBox` (`@shield_blur_overlay`): very dense soft-edged Gaussian blurred rounded box preserving overall color gradient + optional chrome toggle.
+            // - `.shieldBox` (`@shield_blur_overlay`): very dense soft-edged Gaussian blurred rounded box preserving overall color gradient + optional single primary chrome badge.
             // - `.mediatorContour` (`@media_face_mask`): smooth feathered organic oval adapting to skin tone + low/bright ambient lighting, facial features ONLY.
             if renderMode == .shieldBox || forceFullBody {
                 let box: CGRect
@@ -326,7 +344,7 @@ public enum GhaddBlurRenderer {
                 } else {
                     box = computeShieldFaceBox(faceRect: pxRect, boundsSize: size)
                 }
-                let drawChrome = showSmartLockChrome && (region.isSmartLocked || !forceFullBody)
+                let drawChrome = showSmartLockChrome && (region.id == primaryChromeId)
                 drawDenseShieldBlurOverlay(
                     in: ctx,
                     sourceCGImage: sourceCGImage,
@@ -358,8 +376,9 @@ public enum GhaddBlurRenderer {
         }
     }
 
-    /// Renders `@media_face_mask`: combines a silky soft feathered radial **ambient-matched skin-tone veil**
-    /// with a gentle underlying blurred face pass so edges dissolve seamlessly into both dim and bright photos/videos.
+    /// Renders `@media_face_mask`: combines a **high-density feathered Gaussian blur** inside the
+    /// organic oval with a smooth ambient-matched skin-tone veil so facial features are thoroughly
+    /// obscured while never appearing as a flat solid sticker block in cropped photos or videos.
     private static func drawMediaFaceMaskOval(
         in ctx: CGContext,
         sourceCGImage: CGImage,
@@ -370,18 +389,9 @@ public enum GhaddBlurRenderer {
         sample: AdaptiveSkinSample
     ) {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        // Multi-stop silky radial feather (zero hard rectangular edge; inner core hides features completely).
-        let coreStop: CGFloat = sample.lightingProfile == .lowLight ? 0.72 : 0.70
-        let colors = [
-            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: 1.0),
-            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: 0.99),
-            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: 0.88),
-            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: 0.56),
-            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: 0.22),
-            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: 0.0)
-        ] as CFArray
-        let stops: [CGFloat] = [0.0, coreStop, 0.81, 0.89, 0.95, 1.0]
-        guard let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: stops) else { return }
+        let minDim = min(oval.width, oval.height)
+        let cropRect = oval.insetBy(dx: -oval.width * 0.10, dy: -oval.height * 0.10)
+            .intersection(CGRect(origin: .zero, size: imageSize)).integral
 
         ctx.saveGState()
         let affine = VisionCoordinateConverter.buildFaceAffineTransform(
@@ -390,39 +400,104 @@ public enum GhaddBlurRenderer {
             yawAngleDeg: yawDeg
         )
 
-        // Subtle base blur halo under the skin-tone veil so forehead/cheek transitions merge naturally.
-        let cropRect = oval.insetBy(dx: -oval.width * 0.06, dy: -oval.height * 0.06)
-            .intersection(CGRect(origin: .zero, size: imageSize)).integral
+        // 1. Dense internal Gaussian blur pass masked by a silky feathered oval (hides features cleanly, zero sharp edges).
+        var drewDenseBlur = false
         if cropRect.width >= 4, cropRect.height >= 4,
            let cropped = sourceCGImage.cropping(to: cropRect) {
             let inputCI = CIImage(cgImage: cropped).clampedToExtent()
+            let blurRadius = Double(max(26, min(72, minDim * 0.36)))
             if let blur = CIFilter(name: "CIGaussianBlur") {
                 blur.setValue(inputCI, forKey: kCIInputImageKey)
-                blur.setValue(Double(max(12, min(42, min(oval.width, oval.height) * 0.22))), forKey: kCIInputRadiusKey)
-                if let output = blur.outputImage,
-                   let blurredCG = ciContext.createCGImage(output, from: CGRect(origin: .zero, size: cropRect.size)) {
-                    ctx.saveGState()
-                    let clipPath = CGMutablePath()
-                    clipPath.addEllipse(in: CGRect(x: -0.96, y: -0.96, width: 1.92, height: 1.92), transform: affine)
-                    ctx.addPath(clipPath)
-                    ctx.clip()
-                    ctx.setAlpha(0.75)
-                    ctx.draw(blurredCG, in: cropRect)
-                    ctx.restoreGState()
+                blur.setValue(blurRadius, forKey: kCIInputRadiusKey)
+                let extent = CGRect(origin: .zero, size: cropRect.size)
+                if let output = blur.outputImage?.cropped(to: extent) {
+                    // Build smooth radial oval alpha mask in local cropRect space honoring roll/yaw.
+                    let maskRect = CGRect(
+                        x: oval.minX - cropRect.minX,
+                        y: oval.minY - cropRect.minY,
+                        width: oval.width,
+                        height: oval.height
+                    )
+                    if let maskCtx = CGContext(
+                        data: nil,
+                        width: max(4, Int(extent.width)),
+                        height: max(4, Int(extent.height)),
+                        bitsPerComponent: 8,
+                        bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceGray(),
+                        bitmapInfo: CGImageAlphaInfo.none.rawValue
+                    ) {
+                        maskCtx.setFillColor(gray: 0.0, alpha: 1.0)
+                        maskCtx.fill(extent)
+                        let maskAffine = VisionCoordinateConverter.buildFaceAffineTransform(
+                            ovalRect: maskRect,
+                            rollAngleDeg: rollDeg,
+                            yawAngleDeg: yawDeg
+                        )
+                        let maskColors = [
+                            CGColor(gray: 1.0, alpha: 1.0),
+                            CGColor(gray: 1.0, alpha: 1.0),
+                            CGColor(gray: 0.72, alpha: 1.0),
+                            CGColor(gray: 0.25, alpha: 1.0),
+                            CGColor(gray: 0.0, alpha: 1.0)
+                        ] as CFArray
+                        let maskStops: [CGFloat] = [0.0, 0.70, 0.84, 0.94, 1.0]
+                        if let maskGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(), colors: maskColors, locations: maskStops) {
+                            maskCtx.saveGState()
+                            maskCtx.concatenate(maskAffine)
+                            maskCtx.drawRadialGradient(
+                                maskGrad,
+                                startCenter: .zero,
+                                startRadius: 0,
+                                endCenter: .zero,
+                                endRadius: 1.0,
+                                options: [.drawsBeforeStartLocation]
+                            )
+                            maskCtx.restoreGState()
+                        }
+                        if let softMaskCG = maskCtx.makeImage(),
+                           let blend = CIFilter(name: "CIBlendWithMask") {
+                            blend.setValue(output, forKey: kCIInputImageKey)
+                            blend.setValue(CIImage(color: .clear).cropped(to: extent), forKey: kCIInputBackgroundImageKey)
+                            blend.setValue(CIImage(cgImage: softMaskCG), forKey: kCIInputMaskImageKey)
+                            if let featheredOut = blend.outputImage,
+                               let finalCG = ciContext.createCGImage(featheredOut, from: extent) {
+                                ctx.draw(finalCG, in: cropRect)
+                                drewDenseBlur = true
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Primary adaptive feathered oval mask (smooth skin-tone & lighting gradient, zero hard lines).
-        ctx.concatenate(affine)
-        ctx.drawRadialGradient(
-            gradient,
-            startCenter: .zero,
-            startRadius: 0,
-            endCenter: .zero,
-            endRadius: 1.0,
-            options: [.drawsBeforeStartLocation]
-        )
+        // 2. Harmonized ambient-matched skin-tone feathered veil layered smoothly over the dense blur.
+        //    Softer when dense blur succeeded (preserves organic texture/gradient — never a flat block),
+        //    denser only if CoreImage fallback is triggered.
+        let coreAlpha: CGFloat = drewDenseBlur
+            ? (sample.lightingProfile == .lowLight ? 0.82 : 0.76)
+            : 0.96
+        let coreStop: CGFloat = sample.lightingProfile == .lowLight ? 0.68 : 0.66
+        let colors = [
+            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: coreAlpha),
+            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: coreAlpha * 0.96),
+            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: coreAlpha * 0.74),
+            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: coreAlpha * 0.40),
+            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: coreAlpha * 0.14),
+            CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: 0.0)
+        ] as CFArray
+        let stops: [CGFloat] = [0.0, coreStop, 0.80, 0.89, 0.95, 1.0]
+        if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: stops) {
+            ctx.concatenate(affine)
+            ctx.drawRadialGradient(
+                gradient,
+                startCenter: .zero,
+                startRadius: 0,
+                endCenter: .zero,
+                endRadius: 1.0,
+                options: [.drawsBeforeStartLocation]
+            )
+        }
         ctx.restoreGState()
     }
 
@@ -492,7 +567,8 @@ public enum GhaddBlurRenderer {
                                 blend.setValue(softMask, forKey: kCIInputMaskImageKey)
                                 if let featheredOut = blend.outputImage,
                                    let finalCG = ciContext.createCGImage(featheredOut, from: extent) {
-                                    ctx.draw(finalCG, in: rect)
+                                    // Draw into exact cropRect (prevents stretching when box meets image edge).
+                                    ctx.draw(finalCG, in: cropRect)
                                     drewBlurredImage = true
                                 }
                             }
@@ -502,25 +578,31 @@ public enum GhaddBlurRenderer {
             }
         }
 
-        // Fallback if CoreImage masking is unavailable: softly feathered translucent veil harmonized with sampled tone.
+        // Soft ambient-harmonized fallback or delicate gradient veil (never a flat hard sticker block).
         if !drewBlurredImage {
             let fallback = sampleAdaptiveSkinTone(from: sourceCGImage, faceRectTopLeft: rect)
-            let path = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
-            ctx.setFillColor(red: fallback.r, green: fallback.g, blue: fallback.b, alpha: 0.92)
+            let inset = featherRadius * 0.35
+            let path = CGPath(
+                roundedRect: rect.insetBy(dx: inset, dy: inset),
+                cornerWidth: corner,
+                cornerHeight: corner,
+                transform: nil
+            )
+            ctx.setFillColor(red: fallback.r, green: fallback.g, blue: fallback.b, alpha: 0.90)
             ctx.setShadow(
                 offset: .zero,
-                blur: featherRadius,
-                color: CGColor(red: fallback.r, green: fallback.g, blue: fallback.b, alpha: 0.75)
+                blur: featherRadius * 1.15,
+                color: CGColor(red: fallback.r, green: fallback.g, blue: fallback.b, alpha: 0.80)
             )
             ctx.addPath(path)
             ctx.fillPath()
             ctx.setShadow(offset: .zero, blur: 0, color: nil)
         } else {
-            // Subtle translucent veil preserving overall blurred color gradient while eliminating faint high-contrast outlines.
             let sample = sampleAdaptiveSkinTone(from: sourceCGImage, faceRectTopLeft: rect)
-            let veilAlpha = CGFloat(0.28 + Double(clampedIntensity) * 0.16)
+            let veilAlpha = CGFloat(0.16 + Double(clampedIntensity) * 0.14)
+            let inset = featherRadius * 0.55
             let path = CGPath(
-                roundedRect: rect.insetBy(dx: featherRadius * 0.35, dy: featherRadius * 0.35),
+                roundedRect: rect.insetBy(dx: inset, dy: inset),
                 cornerWidth: corner,
                 cornerHeight: corner,
                 transform: nil
@@ -528,8 +610,8 @@ public enum GhaddBlurRenderer {
             ctx.setFillColor(red: sample.r, green: sample.g, blue: sample.b, alpha: veilAlpha)
             ctx.setShadow(
                 offset: .zero,
-                blur: featherRadius * 0.9,
-                color: CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: veilAlpha * 0.75)
+                blur: featherRadius * 1.05,
+                color: CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: veilAlpha * 0.80)
             )
             ctx.addPath(path)
             ctx.fillPath()
