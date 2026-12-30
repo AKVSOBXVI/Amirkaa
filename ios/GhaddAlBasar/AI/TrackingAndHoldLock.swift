@@ -179,8 +179,118 @@ public final class FirstFrameFastPathController {
     }
 }
 
-/// Kalman alpha-beta tracker smoothing position, width/height scale, and roll/yaw/pitch
-/// with instant reversal snap (zero trailing lag on fast left-right sweeps).
+/// Double-buffered state container separating the **Render/Track Layer** (front buffer)
+/// from the **Audit Layer** (back buffer):
+/// - The Render Layer reads an immutable snapshot without blocking or seeing empty frames.
+/// - The Audit Layer builds updates into the back buffer and performs a single atomic **Silent Swap**.
+/// - Missing targets stay pinned stationary inside `graceWindowMs` (`1500ms–2500ms`) and are
+///   only dropped after `confirmMissAudits` consecutive missed audits confirm real absence.
+public final class DoubleBufferedTrackStore {
+    public let graceWindowMs: Double
+    public let confirmMissAudits: Int
+
+    private let lock = NSLock()
+    private var frontBuffer: [TrackedBlurRegion] = []
+    private var lastSeenMsById: [String: Double] = [:]
+    private var consecutiveMissById: [String: Int] = [:]
+
+    public init(
+        graceWindowMs: Double = GhaddAppMeta.trackGraceWindowMs,
+        confirmMissAudits: Int = 2
+    ) {
+        self.graceWindowMs = max(1500.0, min(2500.0, graceWindowMs))
+        self.confirmMissAudits = max(1, confirmMissAudits)
+    }
+
+    /// Read-only snapshot consumed by the Render/Track Layer (zero blocking, never wiped mid-audit).
+    public func readFrontBuffer() -> [TrackedBlurRegion] {
+        lock.lock()
+        defer { lock.unlock() }
+        return frontBuffer
+    }
+
+    /// Silent Swap from the Audit Layer: updates confirmed tracks directly, holds transient misses
+    /// stationary within `graceWindowMs`, and swaps the entire array atomically in one step.
+    public func commitAuditSilentSwap(freshRegions: [TrackedBlurRegion], nowMs: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var backBuffer: [TrackedBlurRegion] = []
+        backBuffer.reserveCapacity(max(frontBuffer.count, freshRegions.count))
+        var seenIds: Set<String> = []
+
+        for var region in freshRegions {
+            seenIds.insert(region.id)
+            region.isHeldStationary = false
+            region.velocityX = 0
+            region.velocityY = 0
+            region.velocityW = 0
+            region.velocityH = 0
+            lastSeenMsById[region.id] = nowMs
+            consecutiveMissById.removeValue(forKey: region.id)
+            backBuffer.append(region)
+        }
+
+        // Preserve absent tracks pinned stationary inside the grace window until absence is confirmed.
+        for prev in frontBuffer where !seenIds.contains(prev.id) {
+            let lastMs = lastSeenMsById[prev.id] ?? nowMs
+            let elapsed = max(0, nowMs - lastMs)
+            let misses = (consecutiveMissById[prev.id] ?? 0) + 1
+            if misses < confirmMissAudits || elapsed < graceWindowMs {
+                consecutiveMissById[prev.id] = misses
+                var held = prev
+                held.isHeldStationary = true
+                held.velocityX = 0
+                held.velocityY = 0
+                held.velocityW = 0
+                held.velocityH = 0
+                backBuffer.append(held)
+            } else {
+                lastSeenMsById.removeValue(forKey: prev.id)
+                consecutiveMissById.removeValue(forKey: prev.id)
+            }
+        }
+
+        // Atomic Silent Swap (never leaves frontBuffer empty between audit cycles).
+        frontBuffer = backBuffer
+    }
+
+    /// Direct position update from the fast per-frame tracker without re-running heavy audits.
+    public func updateTrackPositionsSilentSwap(_ updatedRegions: [TrackedBlurRegion], nowMs: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var byId: [String: TrackedBlurRegion] = [:]
+        for region in frontBuffer {
+            byId[region.id] = region
+        }
+        for var next in updatedRegions {
+            next.isHeldStationary = false
+            next.velocityX = 0
+            next.velocityY = 0
+            next.velocityW = 0
+            next.velocityH = 0
+            lastSeenMsById[next.id] = nowMs
+            consecutiveMissById.removeValue(forKey: next.id)
+            byId[next.id] = next
+        }
+        frontBuffer = Array(byId.values)
+    }
+
+    public func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        frontBuffer.removeAll()
+        lastSeenMsById.removeAll()
+        consecutiveMissById.removeAll()
+    }
+}
+
+/// **Direct Screen-Read Lock** tracker (zero free-roam prediction / zero random drift):
+/// - Snaps mask coordinates directly to the detected face position immediately wherever it appears.
+/// - Applies only subtle micro-jitter damping on tiny movements (< 3% of frame) so the mask never wobbles.
+/// - When detection drops transiently, holds the mask **pinned stationary** at its exact last confirmed
+///   bounds within `maxHoldMs` — never drifting or roaming freely across the screen.
 public final class KalmanFaceTracker {
     private var stateById: [String: TrackState] = [:]
 
@@ -193,55 +303,41 @@ public final class KalmanFaceTracker {
 
     public func step(incoming: TrackedBlurRegion, nowMs: Double) -> TrackedBlurRegion {
         guard let prev = stateById[incoming.id] else {
-            stateById[incoming.id] = TrackState(region: incoming, lastTimestampMs: nowMs)
-            return incoming
+            var initial = incoming
+            initial.velocityX = 0
+            initial.velocityY = 0
+            initial.velocityW = 0
+            initial.velocityH = 0
+            initial.isHeldStationary = false
+            stateById[incoming.id] = TrackState(region: initial, lastTimestampMs: nowMs)
+            return initial
         }
 
-        let dtSec = Float(max(0.010, min(0.500, (nowMs - prev.lastTimestampMs) / 1000.0)))
         let p = prev.region
         let dx = Float(incoming.bounds.midX - p.bounds.midX)
         let dy = Float(incoming.bounds.midY - p.bounds.midY)
-        let dw = Float(incoming.bounds.width - p.bounds.width)
-        let dh = Float(incoming.bounds.height - p.bounds.height)
+        let jumpDist = hypot(dx, dy)
 
-        let rawVx = max(-3.5, min(3.5, dx / dtSec))
-        let rawVy = max(-3.5, min(3.5, dy / dtSec))
-        let rawVw = max(-2.0, min(2.0, dw / dtSec))
-        let rawVh = max(-2.0, min(2.0, dh / dtSec))
-
-        let reversedX = p.velocityX * rawVx < 0
-        let reversedY = p.velocityY * rawVy < 0
-
-        let predCx = Float(p.bounds.midX) + p.velocityX * dtSec
-        let predCy = Float(p.bounds.midY) + p.velocityY * dtSec
-        let predW = max(0.004, min(1.0, Float(p.bounds.width) + p.velocityW * dtSec))
-        let predH = max(0.004, min(1.0, Float(p.bounds.height) + p.velocityH * dtSec))
-
-        let speed = hypot(rawVx, rawVy)
-        let alpha: Float = (reversedX || reversedY) ? 1.0 : min(0.94, max(0.68, 0.68 + (speed / 1.1) * 0.26))
-        let beta: Float = (reversedX || reversedY) ? 1.0 : min(0.62, max(0.28, 0.28 + (speed / 1.0) * 0.34))
-
-        let resX = Float(incoming.bounds.midX) - predCx
-        let resY = Float(incoming.bounds.midY) - predCy
-        let resW = Float(incoming.bounds.width) - predW
-        let resH = Float(incoming.bounds.height) - predH
-
-        let newCx = reversedX ? Float(incoming.bounds.midX) : max(0, min(1, predCx + resX * alpha))
-        let newCy = reversedY ? Float(incoming.bounds.midY) : max(0, min(1, predCy + resY * alpha))
-        let newW = max(0.004, min(1.0, predW + resW * alpha))
-        let newH = max(0.004, min(1.0, predH + resH * alpha))
+        // Direct snap on any real face movement/jump (> 0.025 normalized); micro-damping only to stop pixel shimmer.
+        let alpha: Float = jumpDist >= 0.025 ? 1.0 : 0.82
+        let newCx = Float(p.bounds.midX) + dx * alpha
+        let newCy = Float(p.bounds.midY) + dy * alpha
+        let newW = Float(p.bounds.width) + Float(incoming.bounds.width - p.bounds.width) * alpha
+        let newH = Float(p.bounds.height) + Float(incoming.bounds.height - p.bounds.height) * alpha
 
         var updated = incoming
         updated.bounds = CGRect(
-            x: CGFloat(max(0, newCx - newW * 0.5)),
-            y: CGFloat(max(0, newCy - newH * 0.5)),
-            width: CGFloat(newW),
-            height: CGFloat(newH)
+            x: CGFloat(max(0, min(1, newCx - newW * 0.5))),
+            y: CGFloat(max(0, min(1, newCy - newH * 0.5))),
+            width: CGFloat(max(0.004, min(1.0, newW))),
+            height: CGFloat(max(0.004, min(1.0, newH)))
         )
-        updated.velocityX = reversedX ? rawVx : max(-3.5, min(3.5, p.velocityX + (beta * resX / dtSec)))
-        updated.velocityY = reversedY ? rawVy : max(-3.5, min(3.5, p.velocityY + (beta * resY / dtSec)))
-        updated.velocityW = max(-2.0, min(2.0, p.velocityW + (beta * resW / dtSec)))
-        updated.velocityH = max(-2.0, min(2.0, p.velocityH + (beta * resH / dtSec)))
+        // Zero free-roam velocity drift.
+        updated.velocityX = 0
+        updated.velocityY = 0
+        updated.velocityW = 0
+        updated.velocityH = 0
+        updated.isHeldStationary = false
         updated.rollAngleDeg = p.rollAngleDeg + (incoming.rollAngleDeg - p.rollAngleDeg) * alpha
         updated.yawAngleDeg = p.yawAngleDeg + (incoming.yawAngleDeg - p.yawAngleDeg) * alpha
         updated.pitchAngleDeg = p.pitchAngleDeg + (incoming.pitchAngleDeg - p.pitchAngleDeg) * alpha
@@ -255,14 +351,21 @@ public final class KalmanFaceTracker {
         return updated
     }
 
-    public func heldRegion(id: String, nowMs: Double, maxHoldMs: Double = 2100.0) -> TrackedBlurRegion? {
+    /// Returns the last confirmed position pinned stationary (zero drift) inside `maxHoldMs`.
+    public func heldRegion(id: String, nowMs: Double, maxHoldMs: Double = GhaddAppMeta.trackGraceWindowMs) -> TrackedBlurRegion? {
         guard let prev = stateById[id] else { return nil }
         let elapsed = max(0, nowMs - prev.lastTimestampMs)
         guard elapsed <= maxHoldMs else {
             stateById.removeValue(forKey: id)
             return nil
         }
-        return prev.region
+        var held = prev.region
+        held.velocityX = 0
+        held.velocityY = 0
+        held.velocityW = 0
+        held.velocityH = 0
+        held.isHeldStationary = true
+        return held
     }
 
     public func pruneExcept(_ keepIds: Set<String>) {

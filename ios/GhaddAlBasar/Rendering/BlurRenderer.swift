@@ -3,19 +3,21 @@ import CoreGraphics
 import CoreImage
 import UIKit
 
-/// Renders both visually distinct modes for **غضّ البصر (iOS)**:
-/// - **Shield Mode (`.shieldBox`)**: soft rounded square/rectangle covering the FULL face
-///   (or full body for `.fullPerson` / `OVERRIDE_LINGERIE_BODY`) with emerald tracking corners
-///   and a compact `"قفل ذكي"` badge.
-/// - **Media Mode (`.mediatorContour`)**: organic feathered oval sampled via **median** skin tone
-///   around forehead/cheeks/temples covering brows, eyes, nose, and mouth ONLY (hair, hat, beard,
-///   clothes, and background remain outside), anchored via affine roll/yaw transform so sparse
-///   contours never collapse into an isolated nose spot.
+/// Renders both swapped visual modes for **غضّ البصر (iOS)**:
+/// - **Media Mode (`.mediatorContour`)**: STRONG rounded square/rectangle Gaussian blurred box
+///   covering the full face (higher Gaussian radius, lower background detail bleed) with emerald
+///   tracking corners and a compact `"قفل ذكي"` badge.
+/// - **Shield Mode (`.shieldBox`)**: DARKER organic feathered oval sampled via **median** skin tone
+///   with boosted `tintStrength` and lowered luminance for clearer coverage (plus wide dark graduated
+///   full-body coverage when `.fullPerson` or `OVERRIDE_LINGERIE_BODY` is active).
 public enum GhaddBlurRenderer {
 
-    private static let baseHazeR: CGFloat = 122.0 / 255.0
-    private static let baseHazeG: CGFloat = 111.0 / 255.0
-    private static let baseHazeB: CGFloat = 103.0 / 255.0
+    private static let darkHazeR: CGFloat = 78.0 / 255.0
+    private static let darkHazeG: CGFloat = 70.0 / 255.0
+    private static let darkHazeB: CGFloat = 64.0 / 255.0
+    private static let darkTintStrength: CGFloat = 0.72
+    private static let darkLuminanceMultiplier: CGFloat = 0.80
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     public static func computeShieldFaceBox(faceRect: CGRect, boundsSize: CGSize) -> CGRect {
         let side = faceRect.width * 0.22
@@ -41,7 +43,7 @@ public enum GhaddBlurRenderer {
         )
     }
 
-    /// Tight forehead-to-chin oval for Media Mode (excludes scalp hair, hat, clothes, background, and beard when flagged).
+    /// Tight forehead-to-chin oval for Shield Mode's darker organic face mask (excludes scalp hair, hat, background, and beard when flagged).
     public static func computeMediaFeaturesOval(faceRect: CGRect, boundsSize: CGSize, excludeBeard: Bool) -> CGRect {
         let side = faceRect.width * 0.03
         let top = faceRect.height * 0.13
@@ -53,12 +55,12 @@ public enum GhaddBlurRenderer {
         return CGRect(x: l, y: t, width: max(2, r - l), height: max(2, b - t))
     }
 
-    /// Samples surrounding skin tone from forehead, cheeks, and temples using an outlier-resistant median
-    /// (rejects dark hair/hat shadows & blown highlights), then blends with a warm earthy hazy base.
+    /// Samples surrounding skin tone using an outlier-resistant median, then applies elevated `tintStrength`
+    /// and darkened luminance so the Shield Mode organic mask provides deep, unmistakable occlusion.
     public static func sampleMedianSkinToneColor(from cgImage: CGImage, faceRectTopLeft: CGRect) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
         let imgW = cgImage.width
         let imgH = cgImage.height
-        guard imgW >= 8, imgH >= 8 else { return (baseHazeR, baseHazeG, baseHazeB) }
+        guard imgW >= 8, imgH >= 8 else { return (darkHazeR, darkHazeG, darkHazeB) }
 
         let crop = CGRect(
             x: max(0, Int(faceRectTopLeft.minX.rounded())),
@@ -70,7 +72,7 @@ public enum GhaddBlurRenderer {
               let dataProvider = sub.dataProvider,
               let data = dataProvider.data,
               let ptr = CFDataGetBytePtr(data) else {
-            return (baseHazeR, baseHazeG, baseHazeB)
+            return (darkHazeR, darkHazeG, darkHazeB)
         }
 
         let bpp = max(4, sub.bitsPerPixel / 8)
@@ -99,16 +101,14 @@ public enum GhaddBlurRenderer {
             }
         }
 
-        guard !rVals.isEmpty else { return (baseHazeR, baseHazeG, baseHazeB) }
-        let skinR = min(152.0 / 255.0, max(88.0 / 255.0, median(rVals)))
-        let skinG = min(138.0 / 255.0, max(76.0 / 255.0, median(gVals)))
-        let skinB = min(128.0 / 255.0, max(68.0 / 255.0, median(bVals)))
-        let avgLuma = 0.299 * skinR + 0.587 * skinG + 0.114 * skinB
-        let shadowTint: CGFloat = avgLuma < (118.0 / 255.0) ? 0.94 : 1.0
+        guard !rVals.isEmpty else { return (darkHazeR, darkHazeG, darkHazeB) }
+        let skinR = min(132.0 / 255.0, max(66.0 / 255.0, median(rVals)))
+        let skinG = min(118.0 / 255.0, max(58.0 / 255.0, median(gVals)))
+        let skinB = min(108.0 / 255.0, max(52.0 / 255.0, median(bVals)))
 
-        var rOut = (skinR * 0.48 + baseHazeR * 0.52) * shadowTint
-        var gOut = (skinG * 0.48 + baseHazeG * 0.52) * shadowTint
-        var bOut = (skinB * 0.48 + baseHazeB * 0.52) * shadowTint
+        var rOut = (skinR * (1.0 - darkTintStrength) + darkHazeR * darkTintStrength) * darkLuminanceMultiplier
+        var gOut = (skinG * (1.0 - darkTintStrength) + darkHazeG * darkTintStrength) * darkLuminanceMultiplier
+        var bOut = (skinB * (1.0 - darkTintStrength) + darkHazeB * darkTintStrength) * darkLuminanceMultiplier
         gOut = min(gOut, rOut)
         bOut = min(bOut, gOut)
         return (rOut, gOut, bOut)
@@ -132,21 +132,35 @@ public enum GhaddBlurRenderer {
             )
             guard pxRect.width > 2, pxRect.height > 2 else { continue }
 
-            let useShieldBox = renderMode == .shieldBox || region.isSmartLocked || region.isFullBody || region.isOverrideLingerieBody
-            if useShieldBox {
+            // Swapped mapping:
+            // - Media Mode (`.mediatorContour`): STRONG Gaussian rounded box + "قفل ذكي" badge & corners.
+            // - Shield Mode (`.shieldBox`): DARKER organic oval mask (plus wide dark full-body coverage when selected).
+            if renderMode == .mediatorContour {
                 let box = (region.isFullBody || region.isOverrideLingerieBody)
                     ? computeShieldFullBodyBox(bodyRect: pxRect, boundsSize: size)
                     : computeShieldFaceBox(faceRect: pxRect, boundsSize: size)
-                drawShieldSoftBox(in: ctx, rect: box, rollDeg: region.rollAngleDeg, showSmartLockChrome: !region.isFullBody || region.isSmartLocked)
+                drawStrongMediaBlurredBox(
+                    in: ctx,
+                    sourceCGImage: sourceCGImage,
+                    rect: box,
+                    imageSize: size,
+                    rollDeg: region.rollAngleDeg,
+                    intensity: region.isOverrideLingerieBody ? 1.0 : region.requiredIntensity,
+                    showSmartLockChrome: !region.isFullBody || region.isSmartLocked
+                )
+            } else if region.isFullBody || region.isOverrideLingerieBody {
+                let bodyBox = computeShieldFullBodyBox(bodyRect: pxRect, boundsSize: size)
+                let color = sampleMedianSkinToneColor(from: sourceCGImage, faceRectTopLeft: pxRect)
+                drawDarkShieldFullBodyMask(in: ctx, rect: bodyBox, color: color)
             } else {
                 let oval = computeMediaFeaturesOval(faceRect: pxRect, boundsSize: size, excludeBeard: region.excludeBeard)
                 let color = sampleMedianSkinToneColor(from: sourceCGImage, faceRectTopLeft: pxRect)
-                drawMediaOrganicOval(in: ctx, oval: oval, rollDeg: region.rollAngleDeg, yawDeg: region.yawAngleDeg, color: color)
+                drawShieldDarkOrganicOval(in: ctx, oval: oval, rollDeg: region.rollAngleDeg, yawDeg: region.yawAngleDeg, color: color)
             }
         }
     }
 
-    private static func drawMediaOrganicOval(
+    private static func drawShieldDarkOrganicOval(
         in ctx: CGContext,
         oval: CGRect,
         rollDeg: Float,
@@ -157,11 +171,11 @@ public enum GhaddBlurRenderer {
         let colors = [
             CGColor(red: color.r, green: color.g, blue: color.b, alpha: 1.0),
             CGColor(red: color.r, green: color.g, blue: color.b, alpha: 1.0),
-            CGColor(red: color.r, green: color.g, blue: color.b, alpha: 0.84),
-            CGColor(red: color.r, green: color.g, blue: color.b, alpha: 0.42),
+            CGColor(red: color.r, green: color.g, blue: color.b, alpha: 0.90),
+            CGColor(red: color.r, green: color.g, blue: color.b, alpha: 0.48),
             CGColor(red: color.r, green: color.g, blue: color.b, alpha: 0.0)
         ] as CFArray
-        let stops: [CGFloat] = [0.0, 0.78, 0.87, 0.94, 1.0]
+        let stops: [CGFloat] = [0.0, 0.80, 0.89, 0.95, 1.0]
         guard let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: stops) else { return }
 
         ctx.saveGState()
@@ -182,10 +196,32 @@ public enum GhaddBlurRenderer {
         ctx.restoreGState()
     }
 
-    private static func drawShieldSoftBox(
+    private static func drawDarkShieldFullBodyMask(
         in ctx: CGContext,
         rect: CGRect,
+        color: (r: CGFloat, g: CGFloat, b: CGFloat)
+    ) {
+        let corner = max(14, min(48, min(rect.width, rect.height) * 0.16))
+        let path = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+        ctx.saveGState()
+        ctx.setFillColor(red: color.r, green: color.g, blue: color.b, alpha: 0.94)
+        ctx.setShadow(
+            offset: .zero,
+            blur: max(12, min(36, min(rect.width, rect.height) * 0.16)),
+            color: CGColor(red: color.r, green: color.g, blue: color.b, alpha: 0.70)
+        )
+        ctx.addPath(path)
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
+
+    private static func drawStrongMediaBlurredBox(
+        in ctx: CGContext,
+        sourceCGImage: CGImage,
+        rect: CGRect,
+        imageSize: CGSize,
         rollDeg: Float,
+        intensity: Float,
         showSmartLockChrome: Bool
     ) {
         let corner = max(10, min(42, min(rect.width, rect.height) * 0.20))
@@ -196,8 +232,35 @@ public enum GhaddBlurRenderer {
             ctx.rotate(by: CGFloat(max(-45, min(45, rollDeg))) * .pi / 180.0)
             ctx.translateBy(x: -rect.midX, y: -rect.midY)
         }
-        ctx.setFillColor(red: 172.0 / 255.0, green: 176.0 / 255.0, blue: 184.0 / 255.0, alpha: 0.88)
-        ctx.setShadow(offset: .zero, blur: max(8, min(28, min(rect.width, rect.height) * 0.14)), color: CGColor(red: 0.67, green: 0.69, blue: 0.72, alpha: 0.55))
+
+        // Strong Gaussian blur patch (increased radius) to suppress detail visibility beneath the box.
+        let radius = Double(max(24, min(72, min(rect.width, rect.height) * (0.28 + CGFloat(intensity) * 0.18))))
+        let cropRect = rect.intersection(CGRect(origin: .zero, size: imageSize)).integral
+        if cropRect.width >= 4, cropRect.height >= 4,
+           let cropped = sourceCGImage.cropping(to: cropRect) {
+            let inputCI = CIImage(cgImage: cropped).clampedToExtent()
+            if let blur = CIFilter(name: "CIGaussianBlur") {
+                blur.setValue(inputCI, forKey: kCIInputImageKey)
+                blur.setValue(radius, forKey: kCIInputRadiusKey)
+                if let output = blur.outputImage,
+                   let blurredCG = ciContext.createCGImage(output, from: CGRect(origin: .zero, size: cropRect.size)) {
+                    ctx.saveGState()
+                    ctx.addPath(path)
+                    ctx.clip()
+                    ctx.draw(blurredCG, in: rect)
+                    ctx.restoreGState()
+                }
+            }
+        }
+
+        // Stronger veil to minimize underlying detail bleed.
+        let veilAlpha = CGFloat(min(0.92, max(0.74, 0.72 + Double(intensity) * 0.20)))
+        ctx.setFillColor(red: 158.0 / 255.0, green: 162.0 / 255.0, blue: 170.0 / 255.0, alpha: veilAlpha)
+        ctx.setShadow(
+            offset: .zero,
+            blur: max(12, min(36, min(rect.width, rect.height) * 0.18)),
+            color: CGColor(red: 0.62, green: 0.64, blue: 0.68, alpha: 0.62)
+        )
         ctx.addPath(path)
         ctx.fillPath()
         ctx.setShadow(offset: .zero, blur: 0, color: nil)

@@ -51,8 +51,8 @@ struct MediaStudioTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("قناع الوسيط العضوي (Single-Pass)") {
-                    Text("قناع ناعم بأخذ عينة لون البشرة المحيطة (الوسيط) يغطي الحاجبين، العينين، الأنف، والفم فقط، مع ترك الشعر والقبعة واللحية والملابس والخلفية خارجه.")
+                Section("الوسيط (مربع ضبابي قوي + قفل ذكي)") {
+                    Text("مربع/مستطيل بتمويه Gaussian أقوى وتغطية أوضح للتفاصيل مع شارة «قفل ذكي» وزوايا التتبع الخضراء، وتبديل صامت (Double Buffering) دون تقطيع.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Picker("اختيار الأشخاص", selection: $store.settings.personFilter) {
@@ -61,7 +61,7 @@ struct MediaStudioTabView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    Text("تمويه فوري من الإطار الأول (Zero-Delay First Frame) + تتبع أفيني (roll/yaw/scale/position) + تدقيق خلفي كل 1800ms.")
+                    Text("قفل مباشر على الوجه (بدون حركة عشوائية) + تمويه فوري عند أول ظهور + قاعدة العكس الصريح (تقييم ملامح الرجل أولاً).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -77,7 +77,7 @@ struct ShieldModeTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("الدرع (مربع/مستطيل ضبابي + قفل ذكي)") {
+                Section("الدرع (قناع عضوي داكن + جسم كامل)") {
                     Toggle("تفعيل القفل الذكي المستمر (Hold-Lock)", isOn: $store.settings.smartLockEnabled)
                     Toggle("تمويه بقية الأشخاص أثناء القفل", isOn: $store.settings.smartLockBlurOthers)
                     Picker("نطاق التغطية", selection: $store.settings.blurTarget) {
@@ -85,7 +85,7 @@ struct ShieldModeTabView: View {
                             Text(target.displayNameAr).tag(target)
                         }
                     }
-                    Text("يبقى التمويه مستمراً أثناء دورات قراءة الشاشة (1800ms) ولا يُسقط إلا بعد اختفاء الشخص المحدد فعلياً.")
+                    Text("قناع عضوي داكن بتدرج ناعم ولون بشرة أغمق (tintStrength أعلى) لتغطية واضحة على الوجه، مع دعم التغطية الكاملة للجسم. يُثبّت في مكانه بصمت عبر Grace Window (2100ms) دون انجراف أو وميض.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

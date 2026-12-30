@@ -110,19 +110,19 @@ class SmartLockAndAudioGuardTest {
             bounds = bounds
         )
 
-        val shieldBmp = BlurRenderer.renderGroupedMasks(
-            source = src,
-            groups = listOf(baseGroup),
-            style = BlurStyle.GAUSSIAN,
-            intensity = 0.85f,
-            renderMode = BlurRenderMode.SHIELD_BOX
-        )
-        val mediaBmp = BlurRenderer.renderGroupedMasks(
+        val mediaBoxBmp = BlurRenderer.renderGroupedMasks(
             source = src,
             groups = listOf(baseGroup),
             style = BlurStyle.GAUSSIAN,
             intensity = 0.85f,
             renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+        )
+        val shieldOvalBmp = BlurRenderer.renderGroupedMasks(
+            source = src,
+            groups = listOf(baseGroup),
+            style = BlurStyle.GAUSSIAN,
+            intensity = 0.85f,
+            renderMode = BlurRenderMode.SHIELD_BOX
         )
         val smartLockBmp = BlurRenderer.renderGroupedMasks(
             source = src,
@@ -132,19 +132,19 @@ class SmartLockAndAudioGuardTest {
             renderMode = BlurRenderMode.MEDIATOR_CONTOUR
         )
 
-        // Shield Mode produces a natural blurred hazy gradient (left != right, NOT flat solid color!).
-        val shLeft = shieldBmp.getPixel(95, 130)
-        val shRight = shieldBmp.getPixel(165, 130)
-        assertNotEquals("Shield box must preserve soft natural color variation, not flat solid fill", shLeft, shRight)
-        assertTrue(abs(Color.red(shLeft) - Color.red(shRight)) > 15)
+        // Swapped Media Mode (MEDIATOR_CONTOUR) produces a stronger Gaussian blurred box (left != right, NOT flat solid fill).
+        val mdLeft = mediaBoxBmp.getPixel(95, 130)
+        val mdRight = mediaBoxBmp.getPixel(165, 130)
+        assertNotEquals("Media box must preserve soft natural color variation, not flat solid fill", mdLeft, mdRight)
+        assertTrue("Media box must still differ noticeably across warm/cool regions", abs(Color.red(mdLeft) - Color.red(mdRight)) > 6)
 
-        // Media Mode produces a completely uniform hazy brownish-gray core (left == right).
-        val mdLeft = mediaBmp.getPixel(105, 130)
-        val mdRight = mediaBmp.getPixel(155, 130)
-        assertEquals("Media oval core must be completely uniform", mdLeft, mdRight)
+        // Swapped Shield Mode (SHIELD_BOX) produces a completely uniform darker organic oval core (left == right).
+        val shLeft = shieldOvalBmp.getPixel(105, 130)
+        val shRight = shieldOvalBmp.getPixel(155, 130)
+        assertEquals("Shield dark organic oval core must be completely uniform", shLeft, shRight)
 
-        // Smart Lock renders natural hazy box + corner/badge chrome distinct from plain Media Mode.
-        assertNotEquals(mediaBmp.getPixel(95, 130), smartLockBmp.getPixel(95, 130))
+        // Smart Lock renders strong blurred box + corner/badge chrome distinct from darker Shield oval.
+        assertNotEquals(shieldOvalBmp.getPixel(95, 130), smartLockBmp.getPixel(95, 130))
         // Check subtle chrome corner pixels differ from untouched background above top edge (badge area).
         var chromePixels = 0
         for (y in 18 until 58 step 2) {
@@ -167,8 +167,8 @@ class SmartLockAndAudioGuardTest {
         assertTrue("Smart Lock must render subtle green tracking corners/badge accents", greenChromePixels > 8)
 
         src.recycle()
-        shieldBmp.recycle()
-        mediaBmp.recycle()
+        mediaBoxBmp.recycle()
+        shieldOvalBmp.recycle()
         smartLockBmp.recycle()
     }
 
@@ -537,8 +537,8 @@ class SmartLockAndAudioGuardTest {
             profileName = "MALE_REFERENCE_PROFILE",
             decisionReason = "match"
         )
-        // Margin is only 0.04 (< 0.08) -> must NOT ambiguously emit WOMEN_ONLY or flip label.
-        assertFalse(
+        // Inverse Male-Feature Rule: close uncertain face with NO facial hair & only 1 weak male cue -> FEMALE!
+        assertTrue(
             com.aistudio.ghaddalbasar.khfpzm.ai.IndependentGenderFilterResolver.shouldEmitForFilter(
                 personFilter = com.example.domain.model.PersonFilter.WOMEN_ONLY,
                 femaleAudit = fem,
@@ -547,7 +547,7 @@ class SmartLockAndAudioGuardTest {
             )
         )
         assertEquals(
-            com.example.domain.model.DetectedGender.UNKNOWN,
+            com.example.domain.model.DetectedGender.FEMALE,
             com.aistudio.ghaddalbasar.khfpzm.ai.IndependentGenderFilterResolver.resolveGenderLabel(
                 personFilter = com.example.domain.model.PersonFilter.WOMEN_AND_MEN,
                 femaleAudit = fem,
@@ -893,5 +893,58 @@ class SmartLockAndAudioGuardTest {
                 stage1ShouldBlur = false
             )
         )
+    }
+
+    @Test
+    fun `double buffered store holds absent tracks silently within grace window and drops after confirmed miss`() {
+        val store = com.example.shared.DoubleBufferedMaskStore<Pair<String, Boolean>>(
+            idSelector = { it.first },
+            markHeldStationary = { it.first to true },
+            markFresh = { it.first to false },
+            graceWindowMs = 2100L,
+            confirmMissAudits = 2
+        )
+
+        // Initial audit publishes track "t1" as fresh.
+        store.commitAuditSilentSwap(listOf("t1" to false), nowMs = 1000L)
+        assertEquals(listOf("t1" to false), store.readFrontBuffer())
+
+        // Single missed audit at 1800ms -> stays pinned stationary (never clears frontBuffer!).
+        store.commitAuditSilentSwap(emptyList(), nowMs = 2800L)
+        assertEquals(listOf("t1" to true), store.readFrontBuffer())
+
+        // Second consecutive miss STILL inside 2100ms grace window -> still held.
+        store.commitAuditSilentSwap(emptyList(), nowMs = 2900L)
+        assertEquals(listOf("t1" to true), store.readFrontBuffer())
+
+        // Past grace window (1000 + 2100 = 3100ms) with >= 2 consecutive misses -> dropped cleanly.
+        store.commitAuditSilentSwap(emptyList(), nowMs = 3400L)
+        assertTrue(store.readFrontBuffer().isEmpty())
+    }
+
+    @Test
+    fun `dark shield skin tone is noticeably darker than standard organic skin tone`() {
+        val src = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        Canvas(src).drawColor(Color.rgb(214, 178, 152))
+        val standard = BlurRenderer.computeSkinToneHazeColor(src, 0, 0, 120, 120)
+        val darker = BlurRenderer.computeDarkShieldSkinToneColor(src, 0, 0, 120, 120)
+
+        val stdLuma = 0.299 * Color.red(standard) + 0.587 * Color.green(standard) + 0.114 * Color.blue(standard)
+        val darkLuma = 0.299 * Color.red(darker) + 0.587 * Color.green(darker) + 0.114 * Color.blue(darker)
+        assertTrue("Dark shield mask tone ($darkLuma) must be clearly darker than base tone ($stdLuma)", darkLuma < stdLuma - 30.0)
+        src.recycle()
+    }
+
+    @Test
+    fun `coordinator holds exact pinned bounds with zero drift when detection drops`() {
+        val coord = com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator(holdTimeoutMs = 150L)
+        coord.step("9", RectF(0.20f, 0.20f, 0.36f, 0.44f), nowMs = 0L)
+        val moving = coord.step("9", RectF(0.28f, 0.20f, 0.44f, 0.44f), nowMs = 50L)!!
+        val held = coord.step("9", null, nowMs = 120L)!!
+
+        assertTrue("Held frame must freeze stationary with zero drift", held.isStaticFrozen && held.isPredictedHold)
+        assertEquals(0f, held.velocityX, 0.0001f)
+        assertEquals(0f, held.velocityY, 0.0001f)
+        assertEquals(moving.unifiedBounds.centerX(), held.unifiedBounds.centerX(), 0.0001f)
     }
 }

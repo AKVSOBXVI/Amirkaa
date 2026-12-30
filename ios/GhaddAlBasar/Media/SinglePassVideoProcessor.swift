@@ -13,9 +13,9 @@ import Vision
 public final class SinglePassVideoProcessor {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let auditCadence = ScreenReadAuditCadenceController()
-    private let holdLock = HoldLockAbsenceController(confirmMissAudits: 2)
     private let fastPath = FirstFrameFastPathController()
-    private let kalman = KalmanFaceTracker()
+    private let directLock = KalmanFaceTracker()
+    private let doubleBuffer = DoubleBufferedTrackStore(graceWindowMs: GhaddAppMeta.trackGraceWindowMs, confirmMissAudits: 2)
     private var trackingRequests: [String: VNTrackObjectRequest] = [:]
 
     public init() {}
@@ -30,6 +30,12 @@ public final class SinglePassVideoProcessor {
         if FileManager.default.fileExists(atPath: outputURL.path) {
             try FileManager.default.removeItem(at: outputURL)
         }
+
+        doubleBuffer.reset()
+        auditCadence.reset()
+        fastPath.reset()
+        directLock.reset()
+        trackingRequests.removeAll()
 
         let asset = AVURLAsset(url: sourceURL)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -88,7 +94,6 @@ public final class SinglePassVideoProcessor {
         writer.startSession(atSourceTime: .zero)
 
         let sequenceHandler = VNSequenceRequestHandler()
-        var lastRegions: [TrackedBlurRegion] = []
         var lastPts: CMTime = .invalid
 
         while let sample = videoOutput.copyNextSampleBuffer() {
@@ -100,16 +105,17 @@ public final class SinglePassVideoProcessor {
             lastPts = pts
             let nowMs = CMTimeGetSeconds(pts) * 1000.0
 
-            let regions = processFrame(
+            // Audit & Track layers update the back buffer and perform an atomic Silent Swap.
+            processFrameIntoDoubleBuffer(
                 pixelBuffer: pixelBuffer,
                 sequenceHandler: sequenceHandler,
                 nowMs: nowMs,
-                settings: settings,
-                previousRegions: lastRegions
+                settings: settings
             )
-            lastRegions = regions
 
-            renderMasksOntoPixelBuffer(pixelBuffer, regions: regions, renderMode: renderMode)
+            // Render layer strictly reads the immutable front buffer (zero clear / zero blink).
+            let regionsToRender = doubleBuffer.readFrontBuffer()
+            renderMasksOntoPixelBuffer(pixelBuffer, regions: regionsToRender, renderMode: renderMode)
 
             while !videoInput.isReadyForMoreMediaData {
                 try await Task.sleep(nanoseconds: 2_000_000)
@@ -136,15 +142,15 @@ public final class SinglePassVideoProcessor {
         progressHandler(1.0)
     }
 
-    private func processFrame(
+    private func processFrameIntoDoubleBuffer(
         pixelBuffer: CVPixelBuffer,
         sequenceHandler: VNSequenceRequestHandler,
         nowMs: Double,
-        settings: AppSettings,
-        previousRegions: [TrackedBlurRegion]
-    ) -> [TrackedBlurRegion] {
-        let activeIds = previousRegions.map(\.id)
-        let shouldAudit = previousRegions.isEmpty || auditCadence.shouldRunDeepAudit(nowMs: nowMs, activeTrackIds: activeIds)
+        settings: AppSettings
+    ) {
+        let currentFront = doubleBuffer.readFrontBuffer()
+        let activeIds = currentFront.map(\.id)
+        let shouldAudit = currentFront.isEmpty || auditCadence.shouldRunDeepAudit(nowMs: nowMs, activeTrackIds: activeIds)
 
         if shouldAudit {
             let landmarksReq = VNDetectFaceLandmarksRequest()
@@ -152,10 +158,8 @@ public final class SinglePassVideoProcessor {
             let faces = landmarksReq.results ?? []
 
             var freshRegions: [TrackedBlurRegion] = []
-            var seenIds: Set<String> = []
             for (index, face) in faces.enumerated() {
                 let id = "face_\(index)"
-                seenIds.insert(id)
                 let topLeftRect = VisionCoordinateConverter.toTopLeftNormalizedRect(face.boundingBox)
                 let rollDeg = Float((face.roll?.doubleValue ?? 0) * 180.0 / .pi)
                 let yawDeg = Float((face.yaw?.doubleValue ?? 0) * 180.0 / .pi)
@@ -181,42 +185,40 @@ public final class SinglePassVideoProcessor {
                     isSmartLocked: settings.smartLockEnabled,
                     requiredIntensity: settings.blurIntensity
                 )
-                freshRegions.append(kalman.step(incoming: raw, nowMs: nowMs))
+                freshRegions.append(directLock.step(incoming: raw, nowMs: nowMs))
                 trackingRequests[id] = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: face.boundingBox))
             }
 
-            let prevIds = Set(previousRegions.map(\.id))
-            let retainedIds = holdLock.resolveRetainedIds(freshlySeenIds: seenIds, previouslyHeldIds: prevIds)
-            for heldId in retainedIds where !seenIds.contains(heldId) {
-                if let held = kalman.heldRegion(id: heldId, nowMs: nowMs) {
-                    freshRegions.append(held)
-                }
-            }
+            // Silent atomic swap into frontBuffer (absent tracks stay pinned stationary inside graceWindowMs).
+            doubleBuffer.commitAuditSilentSwap(freshRegions: freshRegions, nowMs: nowMs)
+            let retainedIds = Set(doubleBuffer.readFrontBuffer().map(\.id))
             auditCadence.pruneMissingTracks(activeTrackIds: retainedIds)
             auditCadence.recordDeepAudit(nowMs: nowMs, verifiedIds: retainedIds)
             fastPath.pruneMissingTracks(activeIds: retainedIds)
-            kalman.pruneExcept(retainedIds)
-            return freshRegions
+            directLock.pruneExcept(retainedIds)
+            return
         }
 
-        // Fast optical object tracking between 1800ms background audits.
+        // Fast direct-lock tracking between calm 1800ms background audits (zero free-roam drift).
         var updated: [TrackedBlurRegion] = []
-        for prev in previousRegions {
+        for prev in currentFront {
             if let req = trackingRequests[prev.id] {
                 try? sequenceHandler.perform([req], on: pixelBuffer, orientation: .up)
-                if let obs = req.results?.first as? VNDetectedObjectObservation, obs.confidence > 0.3 {
+                if let obs = req.results?.first as? VNDetectedObjectObservation, obs.confidence > 0.35 {
                     var next = prev
                     next.bounds = VisionCoordinateConverter.toTopLeftNormalizedRect(obs.boundingBox)
-                    updated.append(kalman.step(incoming: next, nowMs: nowMs))
+                    updated.append(directLock.step(incoming: next, nowMs: nowMs))
                     req.inputObservation = obs
                     continue
                 }
             }
-            if let held = kalman.heldRegion(id: prev.id, nowMs: nowMs) {
+            if let held = directLock.heldRegion(id: prev.id, nowMs: nowMs) {
                 updated.append(held)
             }
         }
-        return updated
+        if !updated.isEmpty {
+            doubleBuffer.updateTrackPositionsSilentSwap(updated, nowMs: nowMs)
+        }
     }
 
     private func renderMasksOntoPixelBuffer(

@@ -4,10 +4,12 @@ import CoreGraphics
 /// Version metadata for the standalone iOS (Swift / SwiftUI) codebase, kept separate from Android Kotlin sources.
 public enum GhaddAppMeta {
     public static let bundleIdentifier = "com.aistudio.ghaddalbasar.khfpzm.ios"
-    public static let versionName = "1.14"
-    public static let buildNumber = 15
+    public static let versionName = "1.15"
+    public static let buildNumber = 16
     public static let overrideLingerieBodyIntensity: Float = 1.0
     public static let screenReadAuditIntervalMs: Double = 1800.0
+    /// Grace window keeping the pinned track alive silently across transient detector drops (1500ms–2500ms).
+    public static let trackGraceWindowMs: Double = 2100.0
 }
 
 public enum PersonFilter: String, Codable, CaseIterable, Identifiable {
@@ -65,17 +67,17 @@ public enum BlurStyle: String, Codable, CaseIterable, Identifiable {
 }
 
 public enum BlurRenderMode: String, Codable, CaseIterable, Identifiable {
-    /// Media Mode: organic/oval skin-tone-sampled mask covering brows, eyes, nose, and mouth ONLY.
+    /// Media Mode (swapped): strong rounded square/rectangle Gaussian blurred box with Smart Lock chrome & corners.
     case mediatorContour = "MEDIATOR_CONTOUR"
-    /// Shield Mode: soft rounded square/rectangle covering full face (or full body) with Smart Lock chrome.
+    /// Shield Mode (swapped): darker organic/oval feathered mask (plus wide dark full-body coverage when selected).
     case shieldBox = "SHIELD_BOX"
 
     public var id: String { rawValue }
 
     public var displayNameAr: String {
         switch self {
-        case .mediatorContour: return "الوسيط (لون البشرة)"
-        case .shieldBox: return "الدرع (قفل ذكي)"
+        case .mediatorContour: return "الوسيط (مربع ضبابي + قفل ذكي)"
+        case .shieldBox: return "الدرع (قناع عضوي داكن)"
         }
     }
 }
@@ -106,6 +108,9 @@ public struct FacialStructureCues: Equatable {
     public var eyeLashDefinitionScore: Float
     public var lipDefinitionScore: Float
     public var jawSoftnessScore: Float
+    /// Explicit male cues evaluated FIRST for the Inverse Male-Feature Rule.
+    public var browThicknessScore: Float
+    public var jawSharpnessScore: Float
     public var facialHairScore: Float // 0 = completely clean, > 0.08 = beard/mustache trace
 
     public init(
@@ -113,12 +118,16 @@ public struct FacialStructureCues: Equatable {
         eyeLashDefinitionScore: Float = 0,
         lipDefinitionScore: Float = 0,
         jawSoftnessScore: Float = 0,
+        browThicknessScore: Float = 0,
+        jawSharpnessScore: Float = 0,
         facialHairScore: Float = 0
     ) {
         self.eyebrowArchScore = eyebrowArchScore
         self.eyeLashDefinitionScore = eyeLashDefinitionScore
         self.lipDefinitionScore = lipDefinitionScore
         self.jawSoftnessScore = jawSoftnessScore
+        self.browThicknessScore = browThicknessScore
+        self.jawSharpnessScore = jawSharpnessScore
         self.facialHairScore = facialHairScore
     }
 }
@@ -140,6 +149,7 @@ public struct TrackedBlurRegion: Identifiable, Equatable {
     public var isOverrideLingerieBody: Bool
     public var isFullBody: Bool
     public var isSmartLocked: Bool
+    public var isHeldStationary: Bool
     public var excludeBeard: Bool
     public var requiredIntensity: Float
 
@@ -158,8 +168,9 @@ public struct TrackedBlurRegion: Identifiable, Equatable {
         isOverrideLingerieBody: Bool = false,
         isFullBody: Bool = false,
         isSmartLocked: Bool = false,
+        isHeldStationary: Bool = false,
         excludeBeard: Bool = false,
-        requiredIntensity: Float = 0.85
+        requiredIntensity: Float = 0.90
     ) {
         self.id = id
         self.bounds = bounds
@@ -175,6 +186,7 @@ public struct TrackedBlurRegion: Identifiable, Equatable {
         self.isOverrideLingerieBody = isOverrideLingerieBody
         self.isFullBody = isFullBody || isOverrideLingerieBody
         self.isSmartLocked = isSmartLocked
+        self.isHeldStationary = isHeldStationary
         self.excludeBeard = excludeBeard
         self.requiredIntensity = isOverrideLingerieBody ? GhaddAppMeta.overrideLingerieBodyIntensity : requiredIntensity
     }
@@ -184,11 +196,11 @@ public struct AppSettings: Codable, Equatable {
     public var personFilter: PersonFilter = .womenOnly
     public var blurTarget: BlurTarget = .fullFace
     public var blurStyle: BlurStyle = .gaussian
-    public var blurIntensity: Float = 0.85
+    public var blurIntensity: Float = 0.90
     public var smartLockEnabled: Bool = true
     public var smartLockBlurOthers: Bool = true
-    public var femaleAuditThreshold: Float = 0.46
-    public var maleAuditThreshold: Float = 0.50
+    public var femaleAuditThreshold: Float = 0.44
+    public var maleAuditThreshold: Float = 0.52
     public var liveStreamPermittedApps: Set<String> = []
     public var liveFaceBlurEnabled: Bool = true
     public var liveRenderMode: BlurRenderMode = .mediatorContour

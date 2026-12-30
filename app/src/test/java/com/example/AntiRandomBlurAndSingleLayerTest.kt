@@ -219,11 +219,20 @@ class AntiRandomBlurAndSingleLayerTest {
         assertFalse(neutralReport.shouldBlurForFilter(PersonFilter.MEN_ONLY))
         assertFalse(neutralReport.shouldBlurForFilter(PersonFilter.WOMEN_AND_MEN))
 
+        // Under the Inverse Male-Feature Rule, a neutral face lacking male features classifies as FEMALE and blurs.
         val neutralFemale = FemaleAppearanceAuditor.audit(neutralCues, facialHairScore = 0.0f, modelFemaleProbability = 0.50f)
         val neutralMale = MaleAppearanceAuditor.audit(neutralCues, facialHairScore = 0.0f, modelMaleProbability = 0.50f)
-        assertFalse(
+        assertTrue(
             IndependentGenderFilterResolver.shouldEmitForFilter(
                 personFilter = PersonFilter.WOMEN_AND_MEN,
+                femaleAudit = neutralFemale,
+                maleAudit = neutralMale,
+                isOverrideLingerieBody = false
+            )
+        )
+        assertTrue(
+            IndependentGenderFilterResolver.shouldEmitForFilter(
+                personFilter = PersonFilter.WOMEN_ONLY,
                 femaleAudit = neutralFemale,
                 maleAudit = neutralMale,
                 isOverrideLingerieBody = false

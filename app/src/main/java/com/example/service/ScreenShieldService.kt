@@ -577,15 +577,26 @@ class ScreenShieldService : Service() {
             val bottom = if (hasSource) (b.bottom * bh).roundToInt().coerceIn(top + 1, sourceBitmap.height) else 1
             val rw = right - left
             val rh = bottom - top
-            colorMap[group.groupId] = BlurRenderer.computeUniformBrownGrayColor(
-                source = if (hasSource) sourceBitmap else null,
-                left = left,
-                top = top,
-                safeW = rw,
-                safeH = rh,
-                grayscale = currentSettings.grayscaleBlur
-            )
-            val needsBoxPatch = hasSource && (group.isSmartLocked || activeRenderMode == BlurRenderMode.SHIELD_BOX || group.isMergedGroup)
+            colorMap[group.groupId] = if (activeRenderMode == BlurRenderMode.SHIELD_BOX && !group.isSmartLocked) {
+                BlurRenderer.computeDarkShieldSkinToneColor(
+                    source = if (hasSource) sourceBitmap else null,
+                    left = left,
+                    top = top,
+                    safeW = rw,
+                    safeH = rh,
+                    grayscale = currentSettings.grayscaleBlur
+                )
+            } else {
+                BlurRenderer.computeUniformBrownGrayColor(
+                    source = if (hasSource) sourceBitmap else null,
+                    left = left,
+                    top = top,
+                    safeW = rw,
+                    safeH = rh,
+                    grayscale = currentSettings.grayscaleBlur
+                )
+            }
+            val needsBoxPatch = hasSource && (group.isSmartLocked || activeRenderMode == BlurRenderMode.MEDIATOR_CONTOUR || group.isMergedGroup)
             if (needsBoxPatch && currentSettings.blurStyle != BlurStyle.SOLID_BLACK && currentSettings.blurStyle != BlurStyle.SOLID_GRAY) {
                 val expanded = if (group.isFullBody || group.isOverrideLingerieBody) {
                     BlurRenderer.computeShieldFullBodyBox(
@@ -942,10 +953,11 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         val defaultColor = BlurRenderer.computeUniformBrownGrayColor(null, 0, 0, 0, 0)
         for (group in snapshot) {
             val b = group.bounds
-            val shiftX = if (group.isStaticFrozen) 0f else (group.velocityX * dtSec).coerceIn(-0.12f, 0.12f)
-            val shiftY = if (group.isStaticFrozen) 0f else (group.velocityY * dtSec).coerceIn(-0.12f, 0.12f)
-            val deltaW = if (group.isStaticFrozen) 0f else (group.velocityW * dtSec).coerceIn(-0.09f, 0.09f)
-            val deltaH = if (group.isStaticFrozen) 0f else (group.velocityH * dtSec).coerceIn(-0.09f, 0.09f)
+            // Direct Screen-Read Lock: never drift or extrapolate a stationary/held mask freely across the screen.
+            val shiftX = 0f
+            val shiftY = 0f
+            val deltaW = 0f
+            val deltaH = 0f
             val predCx = b.centerX() + shiftX
             val predCy = b.centerY() + shiftY
             val halfW = (b.width() + deltaW).coerceAtLeast(0.004f) * 0.5f
@@ -965,10 +977,22 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
             val tiltDeg = group.rollAngleDeg.coerceIn(-45f, 45f)
             val applyTilt = !group.isMergedGroup && kotlin.math.abs(tiltDeg) >= 1.5f
 
-            if (!group.isSmartLocked && renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup) {
-                // Full uniform hazy brownish-gray oval from forehead to chin, excluding hair & background.
-                val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
-                BlurRenderer.drawUniformHazyOval(canvas, oval, tiltDeg, rgbColor, ovalPaint)
+            if (!group.isSmartLocked && renderMode == BlurRenderMode.SHIELD_BOX && !group.isMergedGroup) {
+                // Shield Mode (swapped): darker organic oval mask, or wide dark full-body mask when selected.
+                if (group.isFullBody || group.isOverrideLingerieBody) {
+                    val bodyBox = BlurRenderer.computeShieldFullBodyBox(faceRectPx, vw, vh)
+                    val feather = (minOf(bodyBox.width(), bodyBox.height()) * 0.12f).coerceIn(8f, 36f)
+                    if (kotlin.math.abs(feather - lastBoxFeatherPx) > 1.5f) {
+                        lastBoxFeatherPx = feather
+                        runCatching { boxPaint.maskFilter = BlurMaskFilter(feather, BlurMaskFilter.Blur.NORMAL) }
+                    }
+                    boxPaint.color = Color.argb(242, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
+                    val corner = (minOf(bodyBox.width(), bodyBox.height()) * 0.16f).coerceIn(12f, 44f)
+                    canvas.drawRoundRect(bodyBox, corner, corner, boxPaint)
+                } else {
+                    val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
+                    BlurRenderer.drawUniformHazyOval(canvas, oval, tiltDeg, rgbColor, ovalPaint)
+                }
             } else {
                 val expandedBox = if (group.isFullBody || group.isOverrideLingerieBody) {
                     BlurRenderer.computeShieldFullBodyBox(
@@ -1017,7 +1041,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                         canvas.restore()
                     }
                 }
-                if (group.isSmartLocked || (renderMode == BlurRenderMode.SHIELD_BOX && !group.isMergedGroup)) {
+                if (group.isSmartLocked || (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup)) {
                     val chromeRect = RectF(
                         drawRect.left + inset,
                         drawRect.top + inset,

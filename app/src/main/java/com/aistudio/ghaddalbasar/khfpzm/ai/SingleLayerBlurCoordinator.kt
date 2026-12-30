@@ -231,54 +231,29 @@ class SingleLayerBlurCoordinator(
             return null
         }
 
-        val hasMotion = !isStaticFrozen && (
-            abs(velocityX) >= 1e-4f ||
-                abs(velocityY) >= 1e-4f ||
-                abs(velocityW) >= 1e-4f ||
-                abs(velocityH) >= 1e-4f
-            )
-        val predicted: RectF
-        val predictedContour: List<PointF>
-        if (!hasMotion) {
-            predicted = RectF(lastBounds)
-            predictedContour = lastContour.map { PointF(it.x, it.y) }
-        } else {
-            val dtSec = (elapsedMs.coerceAtMost(FocusedGenderBlurEngine.MAX_TEMP_MISS_PREDICT_MS)) / 1000f
-            val dx = (velocityX * dtSec).coerceIn(-maxPredictShiftNorm, maxPredictShiftNorm)
-            val dy = (velocityY * dtSec).coerceIn(-maxPredictShiftNorm, maxPredictShiftNorm)
-            val dW = (velocityW * dtSec).coerceIn(-maxPredictScaleDelta, maxPredictScaleDelta)
-            val dH = (velocityH * dtSec).coerceIn(-maxPredictScaleDelta, maxPredictScaleDelta)
-            val predCx = lastBounds.centerX() + dx
-            val predCy = lastBounds.centerY() + dy
-            val predW = (lastBounds.width() + dW).coerceIn(0.004f, 1.0f)
-            val predH = (lastBounds.height() + dH).coerceIn(0.004f, 1.0f)
-            val l = (predCx - predW * 0.5f).coerceIn(0f, 1f)
-            val t = (predCy - predH * 0.5f).coerceIn(0f, 1f)
-            val r = (predCx + predW * 0.5f).coerceIn(l, 1f)
-            val b = (predCy + predH * 0.5f).coerceIn(t, 1f)
-            predicted = RectF(l, t, r, b)
-            predictedContour = transformContour(lastContour, lastBounds, predicted)
-        }
-        if (predicted.width() <= 0f || predicted.height() <= 0f) {
+        // Direct Screen-Read Lock: zero free-roam prediction or drifting when detection is absent.
+        // Hold the mask pinned stationary at its last confirmed bounds until grace window/absence clears it.
+        val pinnedBounds = RectF(lastBounds)
+        if (pinnedBounds.width() <= 0f || pinnedBounds.height() <= 0f) {
             reset()
             return null
         }
 
         return SingleLayerFrame(
             trackId = trackId,
-            unifiedBounds = predicted,
+            unifiedBounds = pinnedBounds,
             activeLayer = ActiveBlurLayer.LAYER_A,
             layerAAlpha = 1f,
-            velocityX = if (isStaticFrozen) 0f else velocityX,
-            velocityY = if (isStaticFrozen) 0f else velocityY,
-            isStaticFrozen = isStaticFrozen,
+            velocityX = 0f,
+            velocityY = 0f,
+            isStaticFrozen = true,
             isPredictedHold = true,
             isOverrideLingerieBody = lastOverride,
             rollAngleDeg = lastRollDeg,
             yawAngleDeg = lastYawDeg,
-            velocityW = if (isStaticFrozen) 0f else velocityW,
-            velocityH = if (isStaticFrozen) 0f else velocityH,
-            contour = predictedContour
+            velocityW = 0f,
+            velocityH = 0f,
+            contour = lastContour.map { PointF(it.x, it.y) }
         )
     }
 

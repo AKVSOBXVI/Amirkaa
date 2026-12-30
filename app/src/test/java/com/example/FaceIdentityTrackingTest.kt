@@ -84,10 +84,11 @@ class FaceIdentityTrackingTest {
         assertTrue(f2.velocityW > 0f)
         assertTrue(f2.velocityH > 0f)
 
-        // Brief 1-frame miss while approaching -> predicted hold keeps growing cleanly around center
+        // Brief 1-frame miss -> Direct Screen-Read Lock holds exact last confirmed bounds stationary (zero drift)
         val held = coord.step("9", null, nowMs = 1_110L)!!
         assertTrue(held.isPredictedHold)
-        assertTrue(held.unifiedBounds.width() > f2.unifiedBounds.width())
+        assertTrue(held.isStaticFrozen)
+        assertEquals(f2.unifiedBounds.width(), held.unifiedBounds.width(), 0.001f)
         assertEquals(0.50f, held.unifiedBounds.centerX(), 0.003f)
 
         // Receding: shrinks back toward far face
@@ -334,10 +335,10 @@ class FaceIdentityTrackingTest {
             groups = groups,
             style = BlurStyle.GAUSSIAN,
             intensity = 0.90f,
-            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+            renderMode = BlurRenderMode.SHIELD_BOX
         )
 
-        // 1. Inner core completely occludes all facial features with identical uniform brownish-gray color.
+        // 1. Inner core completely occludes all facial features with identical uniform DARK brownish-gray color.
         val pxLeftEye = out.getPixel(leftEyeX, eyeY)
         val pxRightEye = out.getPixel(rightEyeX, eyeY)
         val pxNose = out.getPixel(noseX, noseY)
@@ -349,10 +350,10 @@ class FaceIdentityTrackingTest {
         val r = Color.red(pxNose)
         val g = Color.green(pxNose)
         val b = Color.blue(pxNose)
-        assertTrue("Expected warm brownish-gray tone (r>=g>=b), got rgb($r,$g,$b)", r >= g && g >= b)
-        assertTrue("Expected mid brownish-gray R in 105..140, got $r", r in 105..140)
-        assertTrue("Expected mid brownish-gray G in 95..130, got $g", g in 95..130)
-        assertTrue("Expected mid brownish-gray B in 88..122, got $b", b in 88..122)
+        assertTrue("Expected warm darker brownish-gray tone (r>=g>=b), got rgb($r,$g,$b)", r >= g && g >= b)
+        assertTrue("Expected darkened Shield organic oval R in 55..95, got $r", r in 55..95)
+        assertTrue("Expected darkened Shield organic oval G in 48..88, got $g", g in 48..88)
+        assertTrue("Expected darkened Shield organic oval B in 44..82, got $b", b in 44..82)
 
         // 2. Hair above forehead and background outside cheeks stay untouched.
         assertEquals("Scalp hair must remain unmasked", hairColor, out.getPixel(150, 50))
@@ -379,7 +380,7 @@ class FaceIdentityTrackingTest {
             groups = groups.map { it.copy(rollAngleDeg = 30f) },
             style = BlurStyle.GAUSSIAN,
             intensity = 0.90f,
-            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+            renderMode = BlurRenderMode.SHIELD_BOX
         )
         // Center remains identically occluded under head tilt.
         assertEquals(pxNose, tiltedOut.getPixel(oval.centerX().toInt(), oval.centerY().toInt()))
@@ -467,7 +468,7 @@ class FaceIdentityTrackingTest {
             groups = groups,
             style = BlurStyle.GAUSSIAN,
             intensity = 0.90f,
-            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+            renderMode = BlurRenderMode.SHIELD_BOX
         )
 
         val eyePx = out.getPixel(126, 150)

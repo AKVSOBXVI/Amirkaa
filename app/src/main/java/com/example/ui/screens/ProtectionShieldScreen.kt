@@ -268,20 +268,20 @@ fun ProtectionShieldScreen(
                     )
                 }
                 GhaddSegmentedTabs(
-                    labels = listOf("الدرع (مربع ضبابي)", "الوسيط (ملامح الوجه)"),
-                    selectedIndex = if (renderMode == BlurRenderMode.SHIELD_BOX) 0 else 1,
+                    labels = listOf("الوسيط (مربع ضبابي قوي)", "الدرع (قناع عضوي داكن)"),
+                    selectedIndex = if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR) 0 else 1,
                     onSelect = { idx ->
                         switchRenderMode(
-                            if (idx == 0) BlurRenderMode.SHIELD_BOX else BlurRenderMode.MEDIATOR_CONTOUR
+                            if (idx == 0) BlurRenderMode.MEDIATOR_CONTOUR else BlurRenderMode.SHIELD_BOX
                         )
                     },
                     testTagPrefix = "shield_render_mode_tab"
                 )
                 Text(
-                    text = if (renderMode == BlurRenderMode.SHIELD_BOX) {
-                        "مربع/مستطيل تمويه ضبابي ناعم متناغم مع ألوان الخلفية وحواف ذائبة جداً مع شارة «قفل ذكي» وزوايا تتبع خضراء."
+                    text = if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR) {
+                        "مربع/مستطيل بتمويه Gaussian أقوى وتغطية أوضح للتفاصيل مع شارة «قفل ذكي» وزوايا تتبع خضراء."
                     } else {
-                        "قناع عضوي ناعم الحواف بنفس التدرج الترابي/الرمادي-البني الموحّد يغطي الحاجب والعينين والأنف والفم ويستثني الشعر واللحية."
+                        "قناع عضوي داكن الحواف (tintStrength أعلى) يغطي ملامح الوجه ويستثني الشعر واللحية، مع دعم تغطية الجسم الكامل عند اختياره."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -186,3 +186,78 @@ class FirstFrameFastPathController {
     }
 }
 
+/**
+ * Double-buffered state container separating the **Render/Track Layer** (front buffer)
+ * from the **Audit Layer** (back buffer), mirroring iOS `DoubleBufferedTrackStore`:
+ * - Render Layer reads an immutable snapshot without clearing or blocking during audits.
+ * - Audit Layer writes updates to a back buffer and performs an atomic **Silent Swap**.
+ * - Absent tracks remain pinned stationary inside [graceWindowMs] (`1500ms..2500ms`, default `2100ms`)
+ *   and are only dropped after [confirmMissAudits] consecutive missed audits confirm real absence.
+ */
+class DoubleBufferedMaskStore<T>(
+    private val idSelector: (T) -> String,
+    private val markHeldStationary: (T) -> T,
+    private val markFresh: (T) -> T = { it },
+    graceWindowMs: Long = DEFAULT_GRACE_WINDOW_MS,
+    confirmMissAudits: Int = DEFAULT_CONFIRM_MISS_AUDITS
+) {
+    val graceWindowMs: Long = graceWindowMs.coerceIn(1500L, 2500L)
+    val confirmMissAudits: Int = confirmMissAudits.coerceAtLeast(1)
+
+    private val lock = Any()
+    @Volatile
+    private var frontBuffer: List<T> = emptyList()
+    private val lastSeenMsById = HashMap<String, Long>()
+    private val consecutiveMissById = HashMap<String, Int>()
+
+    fun readFrontBuffer(): List<T> = frontBuffer
+
+    fun commitAuditSilentSwap(freshItems: List<T>, nowMs: Long) {
+        synchronized(lock) {
+            val currentFront = frontBuffer
+            val backBuffer = ArrayList<T>(maxOf(currentFront.size, freshItems.size))
+            val seenIds = HashSet<String>(freshItems.size)
+
+            for (raw in freshItems) {
+                val id = idSelector(raw)
+                seenIds.add(id)
+                lastSeenMsById[id] = nowMs
+                consecutiveMissById.remove(id)
+                backBuffer.add(markFresh(raw))
+            }
+
+            for (prev in currentFront) {
+                val id = idSelector(prev)
+                if (id in seenIds) continue
+                val lastMs = lastSeenMsById[id] ?: nowMs
+                val elapsed = (nowMs - lastMs).coerceAtLeast(0L)
+                val misses = (consecutiveMissById[id] ?: 0) + 1
+                if (misses < confirmMissAudits || elapsed < graceWindowMs) {
+                    consecutiveMissById[id] = misses
+                    backBuffer.add(markHeldStationary(prev))
+                } else {
+                    lastSeenMsById.remove(id)
+                    consecutiveMissById.remove(id)
+                }
+            }
+
+            // Atomic Silent Swap: Render layer never sees an empty/cleared intermediate state.
+            frontBuffer = backBuffer
+        }
+    }
+
+    fun reset() {
+        synchronized(lock) {
+            frontBuffer = emptyList()
+            lastSeenMsById.clear()
+            consecutiveMissById.clear()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_GRACE_WINDOW_MS = 2100L
+        const val DEFAULT_CONFIRM_MISS_AUDITS = 2
+    }
+}
+
+

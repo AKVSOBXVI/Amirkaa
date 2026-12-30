@@ -299,6 +299,44 @@ object BlurRenderer {
         )
     }
 
+    private const val DARK_SHIELD_HAZE_R = 78f
+    private const val DARK_SHIELD_HAZE_G = 70f
+    private const val DARK_SHIELD_HAZE_B = 64f
+    private const val DARK_SHIELD_TINT_STRENGTH = 0.72f
+    private const val DARK_SHIELD_LUMA_MULT = 0.80f
+
+    /**
+     * Computes a darker, higher-tint-strength organic mask tone for **Shield Mode (swapped)**,
+     * sampling surrounding skin tone via median while lowering luminance for clearer coverage.
+     */
+    fun computeDarkShieldSkinToneColor(
+        source: Bitmap?,
+        left: Int,
+        top: Int,
+        safeW: Int,
+        safeH: Int,
+        grayscale: Boolean = false
+    ): Int {
+        val base = computeSkinToneHazeColor(source, left, top, safeW, safeH, grayscale)
+        val sr = Color.red(base).toFloat()
+        val sg = Color.green(base).toFloat()
+        val sb = Color.blue(base).toFloat()
+        var rOut = (sr * (1f - DARK_SHIELD_TINT_STRENGTH) + DARK_SHIELD_HAZE_R * DARK_SHIELD_TINT_STRENGTH) * DARK_SHIELD_LUMA_MULT
+        var gOut = (sg * (1f - DARK_SHIELD_TINT_STRENGTH) + DARK_SHIELD_HAZE_G * DARK_SHIELD_TINT_STRENGTH) * DARK_SHIELD_LUMA_MULT
+        var bOut = (sb * (1f - DARK_SHIELD_TINT_STRENGTH) + DARK_SHIELD_HAZE_B * DARK_SHIELD_TINT_STRENGTH) * DARK_SHIELD_LUMA_MULT
+        if (gOut > rOut) gOut = rOut
+        if (bOut > gOut) bOut = gOut
+        if (grayscale) {
+            val luma = (0.299f * rOut + 0.587f * gOut + 0.114f * bOut).roundToInt().coerceIn(0, 255)
+            return Color.rgb(luma, luma, luma)
+        }
+        return Color.rgb(
+            rOut.roundToInt().coerceIn(0, 255),
+            gOut.roundToInt().coerceIn(0, 255),
+            bOut.roundToInt().coerceIn(0, 255)
+        )
+    }
+
     private fun computeMedian(values: FloatArray, count: Int): Float {
         if (count <= 0) return 0f
         if (count == 1) return values[0]
@@ -526,8 +564,9 @@ object BlurRenderer {
         if (cw <= 1 || ch <= 1) return null
         return runCatching {
             val crop = Bitmap.createBitmap(source, clampedLeft, clampedTop, cw, ch)
-            val factor1 = (5f + intensity * 12f).roundToInt().coerceIn(5, 18)
-            val factor2 = (factor1 * 1.45f).roundToInt().coerceIn(7, 26)
+            // Stronger Gaussian blur pyramid (higher radius factor) to reduce underlying detail bleed.
+            val factor1 = (9f + intensity * 16f).roundToInt().coerceIn(9, 26)
+            val factor2 = (factor1 * 1.65f).roundToInt().coerceIn(14, 38)
             val targetW = max(2, cw / factor2)
             val targetH = max(2, ch / factor2)
 
@@ -557,10 +596,8 @@ object BlurRenderer {
     }
 
     /**
-     * Creates a natural-color softly blurred hazy patch for Shield Mode & Smart Lock:
-     * downsamples the underlying region through a progressive 2x pyramid Gaussian blur
-     * and applies a subtle warm hazy veil (~20%) so it NEVER looks like a flat solid color block
-     * and never reveals crisp facial features.
+     * Creates a strong natural-color Gaussian blurred patch for **Media Mode (swapped)** & Smart Lock:
+     * deeper progressive blur pyramid + stronger veil alpha to suppress details behind the box.
      */
     fun createNaturalHazyBoxPatch(
         source: Bitmap,
@@ -584,9 +621,9 @@ object BlurRenderer {
         val vr = Color.red(veilColor)
         val vg = Color.green(veilColor)
         val vb = Color.blue(veilColor)
-        val midAlpha = (92 + (intensity.coerceIn(0.25f, 1.0f) * 44)).roundToInt().coerceIn(88, 140)
-        val topAlpha = (midAlpha - 18).coerceIn(66, 122)
-        val botAlpha = (midAlpha + 12).coerceIn(96, 152)
+        val midAlpha = (140 + (intensity.coerceIn(0.25f, 1.0f) * 56)).roundToInt().coerceIn(136, 198)
+        val topAlpha = (midAlpha - 14).coerceIn(120, 184)
+        val botAlpha = (midAlpha + 12).coerceIn(150, 210)
         val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = android.graphics.LinearGradient(
                 0f, 0f, 0f, blurred.height.toFloat(),
@@ -781,9 +818,11 @@ object BlurRenderer {
         val safeH = rect.height().roundToInt().coerceAtLeast(2).coerceAtMost(source.height - top)
         if (safeW <= 1 || safeH <= 1) return
 
-        // Smart Lock & Shield Mode -> soft natural hazy blurred rounded rectangle/square (NOT solid flat color!).
+        // Swapped mapping:
+        // - Media Mode (MEDIATOR_CONTOUR) & Smart Lock -> STRONG Gaussian blurred rounded box + "قفل ذكي" badge & emerald corners.
+        // - Shield Mode (SHIELD_BOX) -> DARKER organic feathered oval mask (or wide dark graduated full-body box when isFullBody is true).
         if ((style == BlurStyle.GAUSSIAN || style == BlurStyle.FROSTED_SOLID) &&
-            (isSmartLocked || renderMode == BlurRenderMode.SHIELD_BOX || isMergedGroup || isFullBody)
+            (isSmartLocked || renderMode == BlurRenderMode.MEDIATOR_CONTOUR || isMergedGroup)
         ) {
             val boxRect = drawNaturalHazySoftBox(
                 canvas = canvas,
@@ -795,16 +834,16 @@ object BlurRenderer {
                 isMergedGroup = isMergedGroup,
                 isFullBody = isFullBody
             )
-            if ((isSmartLocked || (renderMode == BlurRenderMode.SHIELD_BOX && !isMergedGroup)) && boxRect != null) {
+            if ((isSmartLocked || (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !isMergedGroup)) && boxRect != null) {
                 drawSmartLockChrome(canvas, boxRect, rollAngleDeg)
             }
             return
         }
 
-        // Media Mode (MEDIATOR_CONTOUR) -> full forehead-to-chin organic/oval feathered median-skin-tone mask
-        // covering brows, eyes, nose, mouth, and chin while leaving hair, beard, hat, and background outside.
+        // Shield Mode (SHIELD_BOX) -> darker organic/oval feathered mask (higher tintStrength, lower luminance),
+        // keeping wide dark graduated full-body coverage when isFullBody / OVERRIDE_LINGERIE_BODY is selected.
         if (style == BlurStyle.GAUSSIAN || style == BlurStyle.FROSTED_SOLID) {
-            val rgbColor = computeSkinToneHazeColor(
+            val darkColor = computeDarkShieldSkinToneColor(
                 source = source,
                 left = left,
                 top = top,
@@ -812,6 +851,21 @@ object BlurRenderer {
                 safeH = safeH,
                 grayscale = grayscale
             )
+            if (isFullBody) {
+                val bodyRect = computeShieldFullBodyBox(
+                    bodyRect = rect,
+                    maxWidth = source.width.toFloat(),
+                    maxHeight = source.height.toFloat()
+                )
+                val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(242, Color.red(darkColor), Color.green(darkColor), Color.blue(darkColor))
+                    val feather = (min(bodyRect.width(), bodyRect.height()) * 0.12f).coerceIn(8f, 36f)
+                    runCatching { maskFilter = BlurMaskFilter(feather, BlurMaskFilter.Blur.NORMAL) }
+                }
+                val corner = (min(bodyRect.width(), bodyRect.height()) * 0.16f).coerceIn(12f, 44f)
+                canvas.drawRoundRect(bodyRect, corner, corner, bodyPaint)
+                return
+            }
             val ovalRect = computeForeheadToChinOvalRect(
                 faceRect = rect,
                 maxWidth = source.width.toFloat(),
@@ -819,9 +873,9 @@ object BlurRenderer {
                 excludeBeard = excludeBeard
             )
             if (contour.size >= 3) {
-                drawOrganicFeatheredContour(canvas, source, contour, ovalRect, rgbColor, rollAngleDeg, yawAngleDeg)
+                drawOrganicFeatheredContour(canvas, source, contour, ovalRect, darkColor, rollAngleDeg, yawAngleDeg)
             } else {
-                drawUniformHazyOval(canvas, ovalRect, rollAngleDeg, rgbColor, yawAngleDeg = yawAngleDeg)
+                drawUniformHazyOval(canvas, ovalRect, rollAngleDeg, darkColor, yawAngleDeg = yawAngleDeg)
             }
             return
         }
@@ -886,7 +940,7 @@ object BlurRenderer {
             ac.save()
             ac.rotate(rollAngleDeg.coerceIn(-45f, 45f), shapeRect.centerX(), shapeRect.centerY())
         }
-        if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !isMergedGroup) {
+        if (renderMode == BlurRenderMode.SHIELD_BOX && !isMergedGroup) {
             ac.drawOval(shapeRect, maskPaint)
         } else {
             val corner = (min(shapeRect.width(), shapeRect.height()) * 0.14f).coerceIn(6f, 36f)
