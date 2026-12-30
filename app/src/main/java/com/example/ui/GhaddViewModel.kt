@@ -538,14 +538,22 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         val coordinators = HashMap<String, com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator>()
         val auditCadence = com.example.shared.ScreenReadAuditCadenceController()
         var cachedGroups: List<GroupedBlurRegion> = emptyList()
+        var lastPoseRefreshMs = 0L
+        val poseRefreshIntervalMs = when (activeSettings.powerProfile) {
+            PowerProfile.MAX_SPEED -> 180L
+            PowerProfile.BALANCED -> 260L
+            PowerProfile.BATTERY_SAVER -> 420L
+        }
         detectorEngine.resetTrackingState()
 
         return { frameBmp, tMs ->
             val lumaInfo = opticalFlow.captureLumaFrame(frameBmp)
             val activeIds = cachedGroups.map { it.groupId }
             val runDeepAudit = cachedGroups.isEmpty() || auditCadence.shouldRunDeepAudit(tMs, activeIds)
+            val runFastPoseRefresh = !runDeepAudit && (tMs - lastPoseRefreshMs) >= poseRefreshIntervalMs
 
-            if (runDeepAudit) {
+            if (runDeepAudit || runFastPoseRefresh) {
+                lastPoseRefreshMs = tMs
                 val result = kotlinx.coroutines.runBlocking {
                     detectorEngine.detectMasks(
                         bitmap = frameBmp,
@@ -614,7 +622,9 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 auditCadence.pruneMissingTracks(seenIds)
-                auditCadence.recordDeepAudit(tMs, seenIds)
+                if (runDeepAudit) {
+                    auditCadence.recordDeepAudit(tMs, seenIds)
+                }
                 lumaInfo?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
                 cachedGroups = outGroups
                 outGroups
@@ -781,6 +791,8 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                         blurStyle = activeSettings.blurStyle,
                         intensity = if (latestState.hasOverride) 1.0f else activeSettings.blurIntensity,
                         grayscale = activeSettings.grayscaleBlur,
+                        renderMode = activeSettings.defaultRenderMode,
+                        showSmartLockChrome = activeSettings.showSmartLockChrome,
                         liveFrameTracker = singlePassTracker,
                         onProgress = { pct ->
                             _studioState.value = _studioState.value.copy(
@@ -855,6 +867,8 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                             blurStyle = activeSettings.blurStyle,
                             intensity = if (latestState.hasOverride) 1.0f else activeSettings.blurIntensity,
                             grayscale = activeSettings.grayscaleBlur,
+                            renderMode = activeSettings.defaultRenderMode,
+                            showSmartLockChrome = activeSettings.showSmartLockChrome,
                             liveFrameTracker = singlePassTracker,
                             onProgress = { pct ->
                                 _studioState.value = _studioState.value.copy(

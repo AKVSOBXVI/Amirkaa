@@ -50,6 +50,8 @@ object BlurredVideoExporter {
         blurStyle: BlurStyle = BlurStyle.GAUSSIAN,
         intensity: Float = 0.85f,
         grayscale: Boolean = false,
+        renderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR,
+        showSmartLockChrome: Boolean = true,
         liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)? = null,
         onProgress: (Int) -> Unit = {}
     ): Boolean = exportAndSaveToGalleryUri(
@@ -59,6 +61,8 @@ object BlurredVideoExporter {
         blurStyle = blurStyle,
         intensity = intensity,
         grayscale = grayscale,
+        renderMode = renderMode,
+        showSmartLockChrome = showSmartLockChrome,
         liveFrameTracker = liveFrameTracker,
         onProgress = onProgress
     ) != null
@@ -70,6 +74,8 @@ object BlurredVideoExporter {
         blurStyle: BlurStyle = BlurStyle.GAUSSIAN,
         intensity: Float = 0.85f,
         grayscale: Boolean = false,
+        renderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR,
+        showSmartLockChrome: Boolean = true,
         liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)? = null,
         onProgress: (Int) -> Unit = {}
     ): Uri? {
@@ -84,6 +90,8 @@ object BlurredVideoExporter {
                 blurStyle = blurStyle,
                 intensity = intensity,
                 grayscale = grayscale,
+                renderMode = renderMode,
+                showSmartLockChrome = showSmartLockChrome,
                 liveFrameTracker = liveFrameTracker,
                 onProgress = onProgress
             )
@@ -104,6 +112,8 @@ object BlurredVideoExporter {
         blurStyle: BlurStyle = BlurStyle.GAUSSIAN,
         intensity: Float = 0.85f,
         grayscale: Boolean = false,
+        renderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR,
+        showSmartLockChrome: Boolean = true,
         liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)? = null,
         onProgress: (Int) -> Unit = {}
     ): Boolean {
@@ -118,6 +128,8 @@ object BlurredVideoExporter {
                 intensity = intensity,
                 grayscale = grayscale,
                 colorFormat = colorFormat,
+                renderMode = renderMode,
+                showSmartLockChrome = showSmartLockChrome,
                 liveFrameTracker = liveFrameTracker,
                 onProgress = onProgress
             )
@@ -134,6 +146,8 @@ object BlurredVideoExporter {
             blurStyle = blurStyle,
             intensity = intensity,
             grayscale = grayscale,
+            renderMode = renderMode,
+            showSmartLockChrome = showSmartLockChrome,
             liveFrameTracker = liveFrameTracker,
             onProgress = onProgress
         )
@@ -166,6 +180,8 @@ object BlurredVideoExporter {
         intensity: Float,
         grayscale: Boolean,
         colorFormat: Int,
+        renderMode: BlurRenderMode,
+        showSmartLockChrome: Boolean,
         liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)?,
         onProgress: (Int) -> Unit
     ): Boolean {
@@ -254,7 +270,8 @@ object BlurredVideoExporter {
                             style = blurStyle,
                             intensity = intensity,
                             grayscale = grayscale,
-                            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+                            renderMode = renderMode,
+                            showSmartLockChrome = showSmartLockChrome
                         )
                     } else {
                         raw
@@ -328,6 +345,8 @@ object BlurredVideoExporter {
         blurStyle: BlurStyle,
         intensity: Float,
         grayscale: Boolean,
+        renderMode: BlurRenderMode,
+        showSmartLockChrome: Boolean,
         liveFrameTracker: ((Bitmap, Long) -> List<com.aistudio.ghaddalbasar.khfpzm.ai.GroupedBlurRegion>)?,
         onProgress: (Int) -> Unit
     ): Boolean {
@@ -417,7 +436,8 @@ object BlurredVideoExporter {
                         style = blurStyle,
                         intensity = intensity,
                         grayscale = grayscale,
-                        renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+                        renderMode = renderMode,
+                        showSmartLockChrome = showSmartLockChrome
                     )
                 } else {
                     raw

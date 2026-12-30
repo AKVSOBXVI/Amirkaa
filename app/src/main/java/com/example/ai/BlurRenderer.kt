@@ -465,7 +465,7 @@ object BlurRenderer {
         val ry = (ovalRect.height() * 0.5f).coerceAtLeast(1f)
         val matrix = Matrix()
         matrix.postScale(rx, ry)
-        if (rollAngleDeg.isFinite() && abs(rollAngleDeg) >= 1.5f) {
+        if (rollAngleDeg.isFinite() && abs(rollAngleDeg) >= 0.8f) {
             matrix.postRotate(rollAngleDeg.coerceIn(-45f, 45f))
         }
         matrix.postTranslate(ovalRect.centerX(), ovalRect.centerY())
@@ -475,28 +475,31 @@ object BlurRenderer {
     /**
      * Builds a smooth feathered unit-circle [RadialGradient] transformed via [buildFaceAffineMatrix]
      * to cover [ovalRect] seamlessly with zero lines, halos, or isolated nose spots:
-     * - Inner core (`0.00..0.82`): 100% opaque uniform earthy/skin-toned haze.
+     * - Inner core (`0.00..0.82`): 100% opaque uniform earthy/skin-toned haze (at intensity >= 0.70).
      * - Outer band (`0.82..1.00`): silky smooth radial feather fading to transparent.
      */
     fun createSoftUniformOvalShader(
         ovalRect: RectF,
         rollAngleDeg: Float,
         rgbColor: Int,
-        yawAngleDeg: Float = 0f
+        yawAngleDeg: Float = 0f,
+        intensity: Float = 1.0f
     ): Shader {
         val r = Color.red(rgbColor)
         val g = Color.green(rgbColor)
         val b = Color.blue(rgbColor)
+        val alphaScale = if (intensity >= 0.70f) 1.0f else (0.76f + (intensity.coerceIn(0.25f, 0.70f) - 0.25f) / 0.45f * 0.24f)
+        val aCore = (255f * alphaScale).roundToInt().coerceIn(180, 255)
         val shader = RadialGradient(
             0f,
             0f,
             1f,
             intArrayOf(
-                Color.argb(255, r, g, b),
-                Color.argb(255, r, g, b),
-                Color.argb(215, r, g, b),
-                Color.argb(108, r, g, b),
-                Color.argb(28, r, g, b),
+                Color.argb(aCore, r, g, b),
+                Color.argb(aCore, r, g, b),
+                Color.argb((215f * alphaScale).roundToInt(), r, g, b),
+                Color.argb((108f * alphaScale).roundToInt(), r, g, b),
+                Color.argb((28f * alphaScale).roundToInt(), r, g, b),
                 Color.argb(0, r, g, b)
             ),
             floatArrayOf(0f, OVAL_SOLID_CORE_STOP, 0.88f, 0.94f, 0.98f, 1f),
@@ -516,7 +519,8 @@ object BlurRenderer {
         rollAngleDeg: Float,
         rgbColor: Int,
         paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG),
-        yawAngleDeg: Float = 0f
+        yawAngleDeg: Float = 0f,
+        intensity: Float = 1.0f
     ) {
         if (ovalRect.width() <= 2f || ovalRect.height() <= 2f) return
         val prevShader = paint.shader
@@ -526,8 +530,8 @@ object BlurRenderer {
         paint.maskFilter = null
         paint.style = Paint.Style.FILL
         // Keep shader axis-aligned in ovalRect space; canvas transform handles both shape & gradient symmetrically.
-        paint.shader = createSoftUniformOvalShader(ovalRect, 0f, rgbColor, 0f)
-        val applyTilt = abs(rollAngleDeg) >= 1.5f
+        paint.shader = createSoftUniformOvalShader(ovalRect, 0f, rgbColor, 0f, intensity = intensity)
+        val applyTilt = abs(rollAngleDeg) >= 0.8f
         val applyYaw = yawScaleX < 0.995f
         if (applyTilt || applyYaw) {
             canvas.save()
@@ -669,7 +673,7 @@ object BlurRenderer {
         val r = rect.right - inset
         val b = rect.bottom - inset
 
-        val applyTilt = abs(rollAngleDeg) >= 1.5f
+        val applyTilt = abs(rollAngleDeg) >= 0.8f
         if (applyTilt) {
             canvas.save()
             canvas.rotate(rollAngleDeg.coerceIn(-45f, 45f), rect.centerX(), rect.centerY())
@@ -778,7 +782,7 @@ object BlurRenderer {
             setStyle(Paint.Style.FILL)
             runCatching { maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
         }
-        val applyTilt = !isMergedGroup && abs(rollAngleDeg) >= 1.5f
+        val applyTilt = !isMergedGroup && abs(rollAngleDeg) >= 0.8f
         if (applyTilt) {
             ac.save()
             ac.rotate(rollAngleDeg.coerceIn(-45f, 45f), innerRect.centerX(), innerRect.centerY())
@@ -862,9 +866,9 @@ object BlurRenderer {
                 excludeBeard = excludeBeard
             )
             if (contour.size >= 3) {
-                drawOrganicFeatheredContour(canvas, source, contour, ovalRect, skinHazeColor, rollAngleDeg, yawAngleDeg)
+                drawOrganicFeatheredContour(canvas, source, contour, ovalRect, skinHazeColor, rollAngleDeg, yawAngleDeg, intensity)
             } else {
-                drawUniformHazyOval(canvas, ovalRect, rollAngleDeg, skinHazeColor, yawAngleDeg = yawAngleDeg)
+                drawUniformHazyOval(canvas, ovalRect, rollAngleDeg, skinHazeColor, yawAngleDeg = yawAngleDeg, intensity = intensity)
             }
             return
         }
@@ -924,7 +928,7 @@ object BlurRenderer {
         }
         val inset = featherRadius * 0.55f
         val shapeRect = RectF(inset, inset, eW - inset, eH - inset)
-        val applyTilt = !isMergedGroup && abs(rollAngleDeg) >= 1.5f
+        val applyTilt = !isMergedGroup && abs(rollAngleDeg) >= 0.8f
         if (applyTilt) {
             ac.save()
             ac.rotate(rollAngleDeg.coerceIn(-45f, 45f), shapeRect.centerX(), shapeRect.centerY())
@@ -1016,7 +1020,8 @@ object BlurRenderer {
         clampOval: RectF,
         rgbColor: Int,
         rollAngleDeg: Float,
-        yawAngleDeg: Float = 0f
+        yawAngleDeg: Float = 0f,
+        intensity: Float = 1.0f
     ) {
         val w = source.width.toFloat()
         val h = source.height.toFloat()
@@ -1027,8 +1032,9 @@ object BlurRenderer {
                 (pt.y * h).coerceIn(clampOval.top, clampOval.bottom)
             )
         }
-        // Always anchor full forehead-to-chin feathered oval so tight/partial contours NEVER collapse to a nose spot.
-        drawUniformHazyOval(canvas, clampOval, rollAngleDeg, rgbColor, yawAngleDeg = yawAngleDeg)
+        // Always anchor full forehead-to-chin feathered oval tilted with head roll so tight/partial contours NEVER collapse to a nose spot.
+        // Note: pxPoints are already in tilted image coordinates, so do NOT double-rotate the contour path.
+        drawUniformHazyOval(canvas, clampOval, rollAngleDeg, rgbColor, yawAngleDeg = yawAngleDeg, intensity = intensity)
         if (pxPoints.size < 6) return
 
         // Only blend contour refinement when its span actually encompasses the face (prevents isolated nose blotches).
@@ -1040,6 +1046,7 @@ object BlurRenderer {
             return
         }
 
+        val alphaScale = if (intensity >= 0.70f) 1.0f else (0.76f + (intensity.coerceIn(0.25f, 0.70f) - 0.25f) / 0.45f * 0.24f)
         val featherPx = (min(clampOval.width(), clampOval.height()) * 0.19f).coerceIn(7f, 42f)
         val path = Path()
         buildSmoothClosedContourPath(
@@ -1051,11 +1058,50 @@ object BlurRenderer {
             outPath = path
         )
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(235, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
+            color = Color.argb((235f * alphaScale).roundToInt().coerceIn(170, 235), Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
             setStyle(Paint.Style.FILL)
             runCatching { maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
         }
         canvas.drawPath(path, paint)
+    }
+
+    /**
+     * Draws a soft feathered rounded square/rectangle Shield Mode occlusion overlay for live
+     * video frames where reading back a full GPU blur patch every VSYNC would stall playback.
+     */
+    fun drawSoftFeatheredShieldOverlay(
+        canvas: Canvas,
+        boxRect: RectF,
+        rollAngleDeg: Float,
+        rgbColor: Int,
+        intensity: Float = 0.90f,
+        showSmartLockChrome: Boolean = true,
+        isMergedGroup: Boolean = false
+    ) {
+        if (boxRect.width() <= 2f || boxRect.height() <= 2f) return
+        val featherPx = (min(boxRect.width(), boxRect.height()) * 0.16f).coerceIn(6f, 38f)
+        val corner = (min(boxRect.width(), boxRect.height()) * 0.20f).coerceIn(12f, 44f)
+        val alphaScale = intensity.coerceIn(0.55f, 1.0f)
+        val r = Color.red(rgbColor)
+        val g = Color.green(rgbColor)
+        val b = Color.blue(rgbColor)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb((248f * alphaScale).roundToInt().coerceIn(170, 250), r, g, b)
+            runCatching { maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
+        }
+        val applyTilt = !isMergedGroup && abs(rollAngleDeg) >= 0.8f
+        if (applyTilt) {
+            canvas.save()
+            canvas.rotate(rollAngleDeg.coerceIn(-45f, 45f), boxRect.centerX(), boxRect.centerY())
+        }
+        canvas.drawRoundRect(boxRect, corner, corner, paint)
+        if (applyTilt) {
+            canvas.restore()
+        }
+        if (showSmartLockChrome && !isMergedGroup) {
+            drawSmartLockChrome(canvas, boxRect, rollAngleDeg)
+        }
     }
 
     fun buildSmoothClosedContourPath(

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -607,12 +609,62 @@ fun MediaStudioPanel(
         }
 
         if (state.blurredBitmap != null || state.videoUri != null) {
+            var showSaveConfirmDialog by remember { mutableStateOf(false) }
+
+            if (showSaveConfirmDialog) {
+                val isVideo = state.videoUri != null
+                AlertDialog(
+                    onDismissRequest = { showSaveConfirmDialog = false },
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    title = {
+                        Text(
+                            text = if (isVideo) "تأكيد حفظ الفيديو المموّه" else "تأكيد حفظ الصورة المموّهة",
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = if (isVideo) {
+                                "هل ترغب في تصدير وحفظ الفيديو المموّه (MP4) في المعرض الآن؟ تتم المعاينة في الذاكرة فقط دون أي حفظ تلقائي."
+                            } else {
+                                "هل ترغب في حفظ الصورة المموّهة في المعرض الآن؟ تتم المعاينة في الذاكرة فقط دون أي حفظ تلقائي."
+                            }
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showSaveConfirmDialog = false
+                                onSave()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier.testTag("confirm_save_dialog_btn")
+                        ) {
+                            Text(text = if (isVideo) "تصدير وحفظ" else "حفظ الآن", fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { showSaveConfirmDialog = false },
+                            modifier = Modifier.testTag("cancel_save_dialog_btn")
+                        ) {
+                            Text(text = "إلغاء", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedButton(
-                    onClick = onSave,
+                    onClick = { showSaveConfirmDialog = true },
                     enabled = !state.isExportingVideo,
                     shape = RoundedCornerShape(50.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

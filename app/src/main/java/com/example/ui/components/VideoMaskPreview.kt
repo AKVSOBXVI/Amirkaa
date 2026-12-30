@@ -364,12 +364,27 @@ fun VideoMaskPreviewPlayer(
         settings.blurTarget,
         settings.femaleAuditThreshold,
         settings.maleAuditThreshold,
-        settings.grayscaleBlur
+        settings.grayscaleBlur,
+        settings.blurIntensity,
+        settings.defaultRenderMode,
+        settings.showSmartLockChrome,
+        settings.powerProfile
     ) {
         if (!isPlaying) return@LaunchedEffect
         var cachedGroups: List<GroupedBlurRegion> = emptyList()
         var cachedColors: Map<String, Int> = emptyMap()
         var lastTimestampMs = 0L
+        var lastPoseRefreshMs = 0L
+        val poseRefreshIntervalMs = when (settings.powerProfile) {
+            com.example.domain.model.PowerProfile.MAX_SPEED -> 180L
+            com.example.domain.model.PowerProfile.BALANCED -> 260L
+            com.example.domain.model.PowerProfile.BATTERY_SAVER -> 420L
+        }
+        val maxDetWidth = when (settings.powerProfile) {
+            com.example.domain.model.PowerProfile.MAX_SPEED -> 960
+            com.example.domain.model.PowerProfile.BALANCED -> 720
+            com.example.domain.model.PowerProfile.BATTERY_SAVER -> 480
+        }
         while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
             val tv = textureViewState
             val mp = mediaPlayerState
@@ -380,8 +395,8 @@ fun VideoMaskPreviewPlayer(
             val nowMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(lastTimestampMs + 33L)
                 .coerceAtLeast(0L)
             lastTimestampMs = nowMs
-            val detW = tv.width.coerceIn(160, 480)
-            val detH = (tv.height * (detW.toFloat() / tv.width.toFloat().coerceAtLeast(1f))).toInt().coerceIn(120, 640)
+            val detW = tv.width.coerceIn(240, maxDetWidth)
+            val detH = (tv.height * (detW.toFloat() / tv.width.toFloat().coerceAtLeast(1f))).toInt().coerceIn(160, 1080)
             val frameBmp = runCatching { tv.getBitmap(detW, detH) }.getOrNull()
             if (frameBmp == null) {
                 kotlinx.coroutines.delay(33L)
@@ -393,8 +408,9 @@ fun VideoMaskPreviewPlayer(
                     val lumaInfo = opticalFlow.captureLumaFrame(frameBmp)
                     val activeIds = cachedGroups.map { it.groupId }
                     val runDeepAudit = cachedGroups.isEmpty() || auditCadence.shouldRunDeepAudit(nowMs, activeIds)
+                    val runFastPoseRefresh = !runDeepAudit && (nowMs - lastPoseRefreshMs) >= poseRefreshIntervalMs
 
-                    if (runDeepAudit) {
+                    if (runDeepAudit || runFastPoseRefresh) {
                         val result = detectorEngine.detectMasks(
                             bitmap = frameBmp,
                             personFilter = settings.personFilter,
@@ -404,6 +420,7 @@ fun VideoMaskPreviewPlayer(
                             femaleAuditThreshold = settings.femaleAuditThreshold,
                             maleAuditThreshold = settings.maleAuditThreshold
                         )
+                        lastPoseRefreshMs = nowMs
                         val rawGroups = com.aistudio.ghaddalbasar.khfpzm.ai.MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
                         val seenIds = HashSet<String>(rawGroups.size)
                         val outGroups = ArrayList<GroupedBlurRegion>(rawGroups.size)
@@ -468,7 +485,9 @@ fun VideoMaskPreviewPlayer(
                             }
                         }
                         auditCadence.pruneMissingTracks(seenIds)
-                        auditCadence.recordDeepAudit(nowMs, seenIds)
+                        if (runDeepAudit) {
+                            auditCadence.recordDeepAudit(nowMs, seenIds)
+                        }
                         lumaInfo?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
                         cachedGroups = outGroups
                         cachedColors = outColors
@@ -512,7 +531,15 @@ fun VideoMaskPreviewPlayer(
                     if (!frameBmp.isRecycled) frameBmp.recycle()
                 }
             }
-            overlayViewState?.updateLive(updated.first, updated.second, videoDims.first, videoDims.second)
+            overlayViewState?.updateLive(
+                newGroups = updated.first,
+                newColors = updated.second,
+                srcW = videoDims.first,
+                srcH = videoDims.second,
+                newRenderMode = settings.defaultRenderMode,
+                newIntensity = settings.blurIntensity,
+                newShowSmartLockChrome = settings.showSmartLockChrome
+            )
             activeCount = updated.first.size
             kotlinx.coroutines.delay(24L)
         }
@@ -643,6 +670,10 @@ private class LiveVideoMaskOverlayView(context: Context) : View(context) {
     private var colors: Map<String, Int> = emptyMap()
     private var videoWidthPx: Int = 0
     private var videoHeightPx: Int = 0
+    private var renderMode: com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode =
+        com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.MEDIATOR_CONTOUR
+    private var intensity: Float = 0.85f
+    private var showSmartLockChrome: Boolean = true
     private var running = false
     private val ovalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val contourPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -662,12 +693,18 @@ private class LiveVideoMaskOverlayView(context: Context) : View(context) {
         newGroups: List<GroupedBlurRegion>,
         newColors: Map<String, Int>,
         srcW: Int,
-        srcH: Int
+        srcH: Int,
+        newRenderMode: com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode = renderMode,
+        newIntensity: Float = intensity,
+        newShowSmartLockChrome: Boolean = showSmartLockChrome
     ) {
         groups = newGroups
         colors = newColors
         videoWidthPx = srcW
         videoHeightPx = srcH
+        renderMode = newRenderMode
+        intensity = newIntensity
+        showSmartLockChrome = newShowSmartLockChrome
         invalidate()
     }
 
@@ -708,12 +745,36 @@ private class LiveVideoMaskOverlayView(context: Context) : View(context) {
             if (faceRectPx.width() <= 2f || faceRectPx.height() <= 2f) continue
 
             val rgb = colors[group.groupId] ?: defaultColor
-            val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
             val tilt = group.rollAngleDeg.coerceIn(-45f, 45f)
             val yaw = group.yawAngleDeg.coerceIn(-60f, 60f)
+            val effIntensity = if (group.isOverrideLingerieBody) 1.0f else max(intensity, group.requiredIntensity).coerceIn(0.25f, 1.0f)
 
-            // Anchor full forehead-to-chin affine oval first (never collapses to an isolated nose spot).
-            BlurRenderer.drawUniformHazyOval(canvas, oval, tilt, rgb, ovalPaint, yawAngleDeg = yaw)
+            if (renderMode == com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX ||
+                group.isSmartLocked ||
+                group.isMergedGroup ||
+                group.isFullBody ||
+                group.isOverrideLingerieBody
+            ) {
+                val boxRect = if (group.isFullBody || group.isOverrideLingerieBody) {
+                    BlurRenderer.computeShieldFullBodyBox(faceRectPx, vw, vh)
+                } else {
+                    BlurRenderer.computeShieldFaceAndHairBox(faceRectPx, vw, vh, group.isMergedGroup)
+                }
+                BlurRenderer.drawSoftFeatheredShieldOverlay(
+                    canvas = canvas,
+                    boxRect = boxRect,
+                    rollAngleDeg = tilt,
+                    rgbColor = rgb,
+                    intensity = effIntensity,
+                    showSmartLockChrome = showSmartLockChrome && (group.isSmartLocked || renderMode == com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX),
+                    isMergedGroup = group.isMergedGroup
+                )
+                continue
+            }
+
+            val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
+            // Anchor full forehead-to-chin affine oval tilted with head roll (never collapses to an isolated nose spot).
+            BlurRenderer.drawUniformHazyOval(canvas, oval, tilt, rgb, ovalPaint, yawAngleDeg = yaw, intensity = effIntensity)
 
             if (!group.isMergedGroup && group.contour.size >= 6) {
                 val pxPoints = group.contour.mapNotNull { pt ->
@@ -729,6 +790,7 @@ private class LiveVideoMaskOverlayView(context: Context) : View(context) {
                     val minY = pxPoints.minOf { it.y }
                     val maxY = pxPoints.maxOf { it.y }
                     if ((maxX - minX) >= oval.width() * 0.55f && (maxY - minY) >= oval.height() * 0.55f) {
+                        val alphaScale = if (effIntensity >= 0.70f) 1.0f else (0.76f + (effIntensity - 0.25f) / 0.45f * 0.24f)
                         val featherPx = (min(oval.width(), oval.height()) * 0.19f).coerceIn(7f, 42f)
                         BlurRenderer.buildSmoothClosedContourPath(
                             points = pxPoints,
@@ -738,7 +800,7 @@ private class LiveVideoMaskOverlayView(context: Context) : View(context) {
                             scaleY = 0.98f,
                             outPath = contourPath
                         )
-                        contourPaint.color = Color.argb(235, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                        contourPaint.color = Color.argb((235f * alphaScale).toInt().coerceIn(170, 235), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
                         runCatching {
                             contourPaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL)
                         }
