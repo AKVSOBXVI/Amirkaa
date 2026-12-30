@@ -4,8 +4,8 @@ import CoreGraphics
 /// Version metadata for the standalone iOS (Swift / SwiftUI) codebase, kept separate from Android Kotlin sources.
 public enum GhaddAppMeta {
     public static let bundleIdentifier = "com.aistudio.ghaddalbasar.khfpzm.ios"
-    public static let versionName = "1.17"
-    public static let buildNumber = 18
+    public static let versionName = "1.18"
+    public static let buildNumber = 19
     public static let overrideLingerieBodyIntensity: Float = 1.0
     public static let screenReadAuditIntervalMs: Double = 1800.0
     /// Grace window keeping the pinned track alive silently across transient detector drops (1500ms–2500ms).
@@ -48,6 +48,9 @@ public enum BlurTarget: String, Codable, CaseIterable, Identifiable {
     public var isFullBodyTarget: Bool {
         self == .fullPerson || self == .personsAndFaces
     }
+
+    /// Primary scope choices exposed inside Shield Mode controls (`الوجه بالكامل` and `جسم كامل`).
+    public static let shieldScopeCases: [BlurTarget] = [.fullFace, .fullPerson]
 }
 
 public enum BlurStyle: String, Codable, CaseIterable, Identifiable {

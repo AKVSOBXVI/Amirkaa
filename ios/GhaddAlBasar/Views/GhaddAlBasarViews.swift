@@ -36,14 +36,19 @@ public final class GhaddSettingsStore: ObservableObject {
         } else {
             self.settings = AppSettings()
         }
-        videoProcessor.setRenderModeInPlace(self.settings.liveRenderMode)
+        videoProcessor.updateRenderConfigInPlace(from: self.settings)
     }
 
     public func selectBlurRenderMode(_ mode: BlurRenderMode) {
         guard settings.liveRenderMode != mode else { return }
         settings.liveRenderMode = mode
-        // Update active pipeline in place so no tracked face mask is dropped or reset mid-switch.
-        videoProcessor.setRenderModeInPlace(mode)
+        // Update active pipeline in place so no tracked face/body mask is dropped or reset mid-switch.
+        videoProcessor.updateRenderConfigInPlace(from: settings)
+    }
+
+    public func applyImportedSettings(_ imported: AppSettings) {
+        settings = imported
+        videoProcessor.updateRenderConfigInPlace(from: imported)
     }
 
     public func toggleLiveApp(id: String, enabled: Bool) {
@@ -58,7 +63,7 @@ public final class GhaddSettingsStore: ObservableObject {
         if let encoded = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(encoded, forKey: Self.defaultsKey)
         }
-        videoProcessor.setRenderModeInPlace(settings.liveRenderMode)
+        videoProcessor.updateRenderConfigInPlace(from: settings)
     }
 }
 
@@ -115,13 +120,27 @@ struct ShieldModeTabView: View {
                     Toggle("تفعيل القفل الذكي المستمر (Hold-Lock)", isOn: $store.settings.smartLockEnabled)
                     Toggle("تمويه بقية الأشخاص أثناء القفل", isOn: $store.settings.smartLockBlurOthers)
                     Picker("نطاق التغطية", selection: $store.settings.blurTarget) {
-                        ForEach(BlurTarget.allCases) { target in
+                        ForEach(BlurTarget.shieldScopeCases) { target in
                             Text(target.displayNameAr).tag(target)
                         }
                     }
-                    Text("تغطية ضبابية كثيفة جداً مستطيلة/مربعة بحواف متدرجة ناعمة تموّه ملامح الشخص بالكامل دون إظهار تفاصيل واضحة خلفها، مع الحفاظ على التدرج اللوني العام.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("shield_scope_picker")
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("شدة التمويه: \(Int((store.settings.blurIntensity * 100).rounded()))%")
+                            .font(.subheadline)
+                        Slider(value: $store.settings.blurIntensity, in: 0.25...1.0, step: 0.05)
+                            .accessibilityIdentifier("shield_blur_intensity_slider")
+                    }
+
+                    Text(
+                        store.settings.blurTarget.isFullBodyTarget
+                        ? "نطاق «الجسم كاملاً»: يغطي الجسم من أعلى الرأس حتى أسفل الجسم بتمويه كثيف جداً بزوايا دائرية وحواف ناعمة يمنع وضوح التفاصيل."
+                        : "نطاق «الوجه بالكامل»: يغطي كامل منطقة الرأس والوجه (الجبهة، العينين، الأنف، الفم، الفك، الأذنين، والشعر) مع هامش أمان يمنع تسرّب أي ملامح."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                     Text("تتبع فوري عند أول ظهور (Zero-Delay First Frame) مع فصل طبقة الرسم عن التدقيق (1800ms) ومنع التقطيع عبر Hold-Lock وDouble Buffering وتطبيق قاعدة العكس الصريح للرجل.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -236,13 +255,30 @@ struct SettingsTabView: View {
                     .pickerStyle(.inline)
                     .accessibilityIdentifier("settings_blur_render_mode_picker")
 
-                    Toggle("إظهار الخطوط والزوايا الخضراء وشارة «قفل ذكي»", isOn: $store.settings.showSmartLockChrome)
-                        .accessibilityIdentifier("settings_smart_lock_chrome_toggle")
+                    if store.settings.liveRenderMode == .shieldBox {
+                        Picker("نطاق الدرع", selection: $store.settings.blurTarget) {
+                            ForEach(BlurTarget.shieldScopeCases) { target in
+                                Text(target.displayNameAr).tag(target)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("settings_shield_scope_picker")
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("شدة التمويه: \(Int((store.settings.blurIntensity * 100).rounded()))%")
+                                .font(.subheadline)
+                            Slider(value: $store.settings.blurIntensity, in: 0.25...1.0, step: 0.05)
+                                .accessibilityIdentifier("settings_shield_blur_intensity_slider")
+                        }
+
+                        Toggle("إظهار الخطوط والزوايا الخضراء وشارة «قفل ذكي»", isOn: $store.settings.showSmartLockChrome)
+                            .accessibilityIdentifier("settings_smart_lock_chrome_toggle")
+                    }
 
                     Text(
                         store.settings.liveRenderMode == .mediatorContour
-                        ? "الوسيط (مرجع الصورتين الأوليين): قناع بيضاوي عضوي ناعم يتكيّف مع لون البشرة والإضاءة المنخفضة والساطعة دون المساس بالشعر أو القبعة أو اللحية أو الملابس."
-                        : "الدرع (مرجع الصورة الثالثة): ضبابية كاملة كثيفة جداً بحواف ناعمة تحافظ على التدرج اللوني العام مع خيار إظهار أو إخفاء القفل الذكي."
+                        ? "الوسيط: قناع بيضاوي ناعم متدرج الحواف يغطي ملامح الوجه فقط ويتكيّف مع لون البشرة والإضاءة المحيطة، مع إبقاء الشعر والقبعة/الطاقية واللحية والملابس واضحة خارج القناع."
+                        : "الدرع: مربع/مستطيل ضبابي بزوايا دائرية وحواف متدرجة ناعمة يغطي الوجه بالكامل (مع الأذنين والشعر) أو الجسم كاملاً، مع منزلق شدة التمويه وخيار إظهار/إخفاء القفل الذكي."
                     )
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -313,8 +349,7 @@ struct SettingsTabView: View {
                     do {
                         let data = try Data(contentsOf: url)
                         let decoded = try SettingsBackupManager.decode(data)
-                        store.settings = decoded.settings
-                        store.videoProcessor.setRenderModeInPlace(decoded.settings.liveRenderMode)
+                        store.applyImportedSettings(decoded.settings)
                         store.statusMessage = "تم استيراد الإعدادات بنجاح (\(decoded.settings.liveStreamPermittedApps.count) تطبيق بث)"
                     } catch {
                         store.statusMessage = "تعذر الاستيراد: \(error.localizedDescription)"

@@ -53,7 +53,7 @@ public enum VisionCoordinateConverter {
         let yawScaleX = CGFloat(max(0.78, min(1.0, cos(Double(safeYaw) * .pi / 180.0))))
         let rx = max(1, ovalRect.width * 0.5 * yawScaleX)
         let ry = max(1, ovalRect.height * 0.5)
-        let rollRad = abs(rollAngleDeg) >= 1.5 ? CGFloat(max(-45, min(45, rollAngleDeg))) * .pi / 180.0 : 0
+        let rollRad = abs(rollAngleDeg) >= 0.8 ? CGFloat(max(-45, min(45, rollAngleDeg))) * .pi / 180.0 : 0
 
         var t = CGAffineTransform.identity
         t = t.translatedBy(x: ovalRect.midX, y: ovalRect.midY)
@@ -62,6 +62,18 @@ public enum VisionCoordinateConverter {
         }
         t = t.scaledBy(x: rx, y: ry)
         return t
+    }
+
+    /// Expands a top-left normalized face anchor into a generous head-to-toe full-body normalized box
+    /// so Shield Mode `جسم كامل` and `OVERRIDE_LINGERIE_BODY = 1.0f` obscure the entire person safely.
+    public static func estimateFullBodyRectFromFace(_ faceRectTopLeft: CGRect) -> CGRect {
+        let fw = max(0.02, faceRectTopLeft.width)
+        let fh = max(0.02, faceRectTopLeft.height)
+        let l = max(0, faceRectTopLeft.minX - fw * 1.15)
+        let t = max(0, faceRectTopLeft.minY - fh * 0.44)
+        let r = min(1, max(l + 0.02, faceRectTopLeft.maxX + fw * 1.15))
+        let b = min(1, max(t + 0.02, faceRectTopLeft.maxY + fh * 4.90))
+        return CGRect(x: l, y: t, width: r - l, height: b - t)
     }
 }
 

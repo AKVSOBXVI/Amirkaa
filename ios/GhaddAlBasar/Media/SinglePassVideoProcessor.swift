@@ -23,22 +23,53 @@ public final class SinglePassVideoProcessor {
     private let doubleBuffer = DoubleBufferedTrackStore(graceWindowMs: GhaddAppMeta.trackGraceWindowMs, confirmMissAudits: 2)
     private var trackingRequests: [String: VNTrackObjectRequest] = [:]
 
-    /// Thread-safe active render mode — changing it never clears `doubleBuffer` or resets active masks.
+    /// Thread-safe live rendering config — changing mode, scope, intensity, or chrome toggle
+    /// updates rendering **in place** without clearing `doubleBuffer` or resetting active masks.
+    public struct LiveRenderConfig: Equatable {
+        public var renderMode: BlurRenderMode
+        public var blurTarget: BlurTarget
+        public var blurIntensity: Float
+        public var showSmartLockChrome: Bool
+
+        public init(
+            renderMode: BlurRenderMode = .mediatorContour,
+            blurTarget: BlurTarget = .fullFace,
+            blurIntensity: Float = 0.90,
+            showSmartLockChrome: Bool = true
+        ) {
+            self.renderMode = renderMode
+            self.blurTarget = blurTarget
+            self.blurIntensity = max(0.25, min(1.0, blurIntensity))
+            self.showSmartLockChrome = showSmartLockChrome
+        }
+    }
+
     private let modeLock = NSLock()
-    private var activeRenderMode: BlurRenderMode = .mediatorContour
+    private var activeConfig = LiveRenderConfig()
 
     public init() {}
 
     public func setRenderModeInPlace(_ mode: BlurRenderMode) {
         modeLock.lock()
-        activeRenderMode = mode
+        activeConfig.renderMode = mode
         modeLock.unlock()
     }
 
-    private func currentRenderMode() -> BlurRenderMode {
+    public func updateRenderConfigInPlace(from settings: AppSettings) {
+        modeLock.lock()
+        activeConfig = LiveRenderConfig(
+            renderMode: settings.liveRenderMode,
+            blurTarget: settings.blurTarget,
+            blurIntensity: settings.blurIntensity,
+            showSmartLockChrome: settings.showSmartLockChrome
+        )
+        modeLock.unlock()
+    }
+
+    private func currentRenderConfig() -> LiveRenderConfig {
         modeLock.lock()
         defer { modeLock.unlock() }
-        return activeRenderMode
+        return activeConfig
     }
 
     public func exportBlurredVideo(
@@ -52,7 +83,10 @@ public final class SinglePassVideoProcessor {
             try FileManager.default.removeItem(at: outputURL)
         }
 
-        setRenderModeInPlace(renderMode ?? settings.liveRenderMode)
+        updateRenderConfigInPlace(from: settings)
+        if let overrideMode = renderMode {
+            setRenderModeInPlace(overrideMode)
+        }
         doubleBuffer.reset()
         auditCadence.reset()
         fastPath.reset()
@@ -135,13 +169,13 @@ public final class SinglePassVideoProcessor {
                 settings: settings
             )
 
-            // Render layer strictly reads the immutable front buffer (zero clear / zero blink / zero reset on mode switch).
+            // Render layer strictly reads the immutable front buffer + latest live config (zero clear / zero blink / zero reset on switch).
             let regionsToRender = doubleBuffer.readFrontBuffer()
+            let liveCfg = currentRenderConfig()
             renderMasksOntoPixelBuffer(
                 pixelBuffer,
                 regions: regionsToRender,
-                renderMode: currentRenderMode(),
-                showSmartLockChrome: settings.showSmartLockChrome
+                config: liveCfg
             )
 
             while !videoInput.isReadyForMoreMediaData {
@@ -185,7 +219,8 @@ public final class SinglePassVideoProcessor {
             let faces = landmarksReq.results ?? []
 
             var freshRegions: [TrackedBlurRegion] = []
-            let activeMode = currentRenderMode()
+            let activeCfg = currentRenderConfig()
+            let activeMode = activeCfg.renderMode
             for (index, face) in faces.enumerated() {
                 let id = "face_\(index)"
                 let topLeftRect = VisionCoordinateConverter.toTopLeftNormalizedRect(face.boundingBox)
@@ -261,8 +296,7 @@ public final class SinglePassVideoProcessor {
     private func renderMasksOntoPixelBuffer(
         _ pixelBuffer: CVPixelBuffer,
         regions: [TrackedBlurRegion],
-        renderMode: BlurRenderMode,
-        showSmartLockChrome: Bool
+        config: LiveRenderConfig
     ) {
         guard !regions.isEmpty else { return }
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
@@ -290,9 +324,11 @@ public final class SinglePassVideoProcessor {
             sourceCGImage: baseCG,
             in: ctx,
             size: CGSize(width: w, height: h),
-            renderMode: renderMode,
-            showSmartLockChrome: showSmartLockChrome,
-            isTopLeftFlippedContext: true
+            renderMode: config.renderMode,
+            showSmartLockChrome: config.showSmartLockChrome,
+            isTopLeftFlippedContext: true,
+            blurTargetOverride: config.blurTarget,
+            intensityOverride: config.blurIntensity
         )
     }
 }

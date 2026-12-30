@@ -41,10 +41,12 @@ public enum GhaddBlurRenderer {
         }
     }
 
+    /// Generous rounded-box safety margin for Shield Mode `الوجه بالكامل`: covers forehead,
+    /// eyes, nose, mouth, jawline, ears, and full scalp/side hair so zero features leak.
     public static func computeShieldFaceBox(faceRect: CGRect, boundsSize: CGSize) -> CGRect {
-        let side = faceRect.width * 0.22
-        let top = faceRect.height * 0.36
-        let bottom = faceRect.height * 0.16
+        let side = faceRect.width * 0.28
+        let top = faceRect.height * 0.44
+        let bottom = faceRect.height * 0.20
         let l = max(0, faceRect.minX - side)
         let t = max(0, faceRect.minY - top)
         let r = min(boundsSize.width, faceRect.maxX + side)
@@ -284,7 +286,9 @@ public enum GhaddBlurRenderer {
         size: CGSize,
         renderMode: BlurRenderMode,
         showSmartLockChrome: Bool = true,
-        isTopLeftFlippedContext: Bool = false
+        isTopLeftFlippedContext: Bool = false,
+        blurTargetOverride: BlurTarget? = nil,
+        intensityOverride: Float? = nil
     ) {
         guard !regions.isEmpty else { return }
         for region in regions {
@@ -296,21 +300,40 @@ public enum GhaddBlurRenderer {
             )
             guard pxRect.width > 2, pxRect.height > 2 else { continue }
 
+            let forceFullBody = region.isOverrideLingerieBody ||
+                (blurTargetOverride?.isFullBodyTarget ?? region.isFullBody)
+            let effIntensity = region.isOverrideLingerieBody
+                ? GhaddAppMeta.overrideLingerieBodyIntensity
+                : max(0.25, min(1.0, intensityOverride ?? region.requiredIntensity))
+
             // Locked unified references:
             // - `.shieldBox` (`@shield_blur_overlay`): very dense soft-edged Gaussian blurred rounded box preserving overall color gradient + optional chrome toggle.
             // - `.mediatorContour` (`@media_face_mask`): smooth feathered organic oval adapting to skin tone + low/bright ambient lighting, facial features ONLY.
-            if renderMode == .shieldBox || region.isFullBody || region.isOverrideLingerieBody {
-                let box = (region.isFullBody || region.isOverrideLingerieBody)
-                    ? computeShieldFullBodyBox(bodyRect: pxRect, boundsSize: size)
-                    : computeShieldFaceBox(faceRect: pxRect, boundsSize: size)
-                let drawChrome = showSmartLockChrome && (region.isSmartLocked || !region.isFullBody)
+            if renderMode == .shieldBox || forceFullBody {
+                let box: CGRect
+                if forceFullBody {
+                    // Expand from face anchor to head-to-toe body bounds whenever region bounds only hold the face.
+                    let normBody = region.bounds.height < 0.50
+                        ? VisionCoordinateConverter.estimateFullBodyRectFromFace(region.bounds)
+                        : region.bounds
+                    let bodyPx = CGRect(
+                        x: normBody.origin.x * size.width,
+                        y: normBody.origin.y * size.height,
+                        width: normBody.width * size.width,
+                        height: normBody.height * size.height
+                    )
+                    box = computeShieldFullBodyBox(bodyRect: bodyPx, boundsSize: size)
+                } else {
+                    box = computeShieldFaceBox(faceRect: pxRect, boundsSize: size)
+                }
+                let drawChrome = showSmartLockChrome && (region.isSmartLocked || !forceFullBody)
                 drawDenseShieldBlurOverlay(
                     in: ctx,
                     sourceCGImage: sourceCGImage,
                     rect: box,
                     imageSize: size,
-                    rollDeg: region.rollAngleDeg,
-                    intensity: region.isOverrideLingerieBody ? 1.0 : region.requiredIntensity,
+                    rollDeg: forceFullBody ? 0 : region.rollAngleDeg,
+                    intensity: effIntensity,
                     showSmartLockChrome: drawChrome,
                     isTopLeftFlippedContext: isTopLeftFlippedContext
                 )
@@ -422,14 +445,14 @@ public enum GhaddBlurRenderer {
         let featherRadius = max(12, min(42, minDim * 0.16))
 
         ctx.saveGState()
-        if abs(rollDeg) >= 1.5 {
+        if abs(rollDeg) >= 0.8 {
             ctx.translateBy(x: rect.midX, y: rect.midY)
             ctx.rotate(by: CGFloat(max(-45, min(45, rollDeg))) * .pi / 180.0)
             ctx.translateBy(x: -rect.midX, y: -rect.midY)
         }
 
-        // Very dense Gaussian blur + soft alpha-feathered rounded-rect edge mask preserving the scene's natural color gradient.
-        let radius = Double(max(36, min(96, minDim * (0.38 + CGFloat(clampedIntensity) * 0.28))))
+        // Dense Gaussian blur scaled directly by user's Blur Intensity slider (0.25...1.0) while preserving scene gradient.
+        let radius = Double(max(18, min(110, minDim * (0.18 + CGFloat(clampedIntensity) * 0.50))))
         let cropRect = rect.intersection(CGRect(origin: .zero, size: imageSize)).integral
         var drewBlurredImage = false
         if cropRect.width >= 4, cropRect.height >= 4,

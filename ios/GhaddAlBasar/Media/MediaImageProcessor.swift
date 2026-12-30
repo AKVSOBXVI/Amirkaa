@@ -200,7 +200,9 @@ public final class MediaImageProcessor {
                 size: size,
                 renderMode: activeMode,
                 showSmartLockChrome: settings.showSmartLockChrome,
-                isTopLeftFlippedContext: false
+                isTopLeftFlippedContext: false,
+                blurTargetOverride: settings.blurTarget,
+                intensityOverride: settings.blurIntensity
             )
         }
     }
