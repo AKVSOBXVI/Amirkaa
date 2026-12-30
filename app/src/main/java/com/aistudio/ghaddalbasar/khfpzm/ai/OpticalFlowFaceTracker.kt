@@ -29,7 +29,8 @@ class OpticalFlowFaceTracker(
     data class FrameDisplacement(
         val dxNorm: Float,
         val dyNorm: Float,
-        val confidence: Float
+        val confidence: Float,
+        val scaleFactor: Float = 1f
     )
 
     /**
@@ -108,16 +109,20 @@ class OpticalFlowFaceTracker(
     }
 
     /**
-     * Shifts [normBounds] by [disp] clamped safely inside `[0..1]`.
+     * Shifts and scales [normBounds] by [disp] (translation + approaching/receding scale) clamped safely inside `[0..1]`.
      */
     fun shiftRect(normBounds: RectF, disp: FrameDisplacement): RectF {
-        if (disp.confidence <= 0f || (abs(disp.dxNorm) < 1e-5f && abs(disp.dyNorm) < 1e-5f)) {
+        val safeScale = if (disp.scaleFactor.isFinite()) disp.scaleFactor.coerceIn(0.88f, 1.14f) else 1f
+        val hasScale = abs(safeScale - 1f) >= 0.008f
+        if (disp.confidence <= 0f || (!hasScale && abs(disp.dxNorm) < 1e-5f && abs(disp.dyNorm) < 1e-5f)) {
             return RectF(normBounds)
         }
-        val w = normBounds.width().coerceIn(0.004f, 1f)
-        val h = normBounds.height().coerceIn(0.004f, 1f)
-        val l = (normBounds.left + disp.dxNorm).coerceIn(0f, (1f - w).coerceAtLeast(0f))
-        val t = (normBounds.top + disp.dyNorm).coerceIn(0f, (1f - h).coerceAtLeast(0f))
+        val w = (normBounds.width() * if (hasScale) safeScale else 1f).coerceIn(0.004f, 1f)
+        val h = (normBounds.height() * if (hasScale) safeScale else 1f).coerceIn(0.004f, 1f)
+        val cx = (normBounds.centerX() + disp.dxNorm).coerceIn(w * 0.5f, (1f - w * 0.5f).coerceAtLeast(w * 0.5f))
+        val cy = (normBounds.centerY() + disp.dyNorm).coerceIn(h * 0.5f, (1f - h * 0.5f).coerceAtLeast(h * 0.5f))
+        val l = (cx - w * 0.5f).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+        val t = (cy - h * 0.5f).coerceIn(0f, (1f - h).coerceAtLeast(0f))
         return RectF(l, t, (l + w).coerceIn(l, 1f), (t + h).coerceIn(t, 1f))
     }
 
@@ -162,6 +167,8 @@ class OpticalFlowFaceTracker(
             )
             val dxs = FloatArray(anchors.size)
             val dys = FloatArray(anchors.size)
+            val prevX = FloatArray(anchors.size)
+            val prevY = FloatArray(anchors.size)
             var validCount = 0
             var totalSadRatio = 0f
 
@@ -213,6 +220,8 @@ class OpticalFlowFaceTracker(
                     bestDy = 0
                 }
                 if (meanAbsDiff <= 38f) {
+                    prevX[validCount] = cx.toFloat() / width.toFloat()
+                    prevY[validCount] = cy.toFloat() / height.toFloat()
                     dxs[validCount] = bestDx.toFloat() / width.toFloat()
                     dys[validCount] = bestDy.toFloat() / height.toFloat()
                     totalSadRatio += (1f - (meanAbsDiff / 64f)).coerceIn(0f, 1f)
@@ -223,8 +232,46 @@ class OpticalFlowFaceTracker(
             if (validCount == 0) return FrameDisplacement(0f, 0f, 0f)
             val medDx = median(dxs, validCount)
             val medDy = median(dys, validCount)
+            val scaleFactor = estimateScaleRatio(prevX, prevY, dxs, dys, validCount, medDx, medDy)
             val conf = (totalSadRatio / validCount.toFloat()).coerceIn(0f, 1f)
-            return FrameDisplacement(dxNorm = medDx, dyNorm = medDy, confidence = conf)
+            return FrameDisplacement(dxNorm = medDx, dyNorm = medDy, confidence = conf, scaleFactor = scaleFactor)
+        }
+
+        private fun estimateScaleRatio(
+            prevX: FloatArray,
+            prevY: FloatArray,
+            dxs: FloatArray,
+            dys: FloatArray,
+            count: Int,
+            medDx: Float,
+            medDy: Float
+        ): Float {
+            if (count < 3) return 1f
+            var pcx = 0f
+            var pcy = 0f
+            for (i in 0 until count) {
+                pcx += prevX[i]
+                pcy += prevY[i]
+            }
+            pcx /= count.toFloat()
+            pcy /= count.toFloat()
+
+            var sumPrevSq = 0f
+            var sumDot = 0f
+            for (i in 0 until count) {
+                val rx = prevX[i] - pcx
+                val ry = prevY[i] - pcy
+                val rSq = rx * rx + ry * ry
+                if (rSq > 1e-5f) {
+                    val nx = rx + (dxs[i] - medDx)
+                    val ny = ry + (dys[i] - medDy)
+                    sumPrevSq += rSq
+                    sumDot += (rx * nx + ry * ny)
+                }
+            }
+            if (sumPrevSq <= 1e-4f) return 1f
+            val ratio = (sumDot / sumPrevSq).coerceIn(0.88f, 1.14f)
+            return if (abs(ratio - 1f) < 0.015f) 1f else ratio
         }
 
         private fun median(arr: FloatArray, count: Int): Float {

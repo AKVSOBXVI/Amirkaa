@@ -41,13 +41,18 @@ object BlurRenderer {
     private const val BASE_HAZE_G = 111f
     private const val BASE_HAZE_B = 103f
 
-    private const val SHIELD_SILVER_R = 172f
-    private const val SHIELD_SILVER_G = 176f
-    private const val SHIELD_SILVER_B = 184f
+    private const val SHIELD_SILVER_R = 166f
+    private const val SHIELD_SILVER_G = 170f
+    private const val SHIELD_SILVER_B = 176f
+    private const val SHIELD_GRADIENT_TOP_LUMA_BOOST = 22f
+    private const val SHIELD_GRADIENT_BOTTOM_LUMA_DROP = 26f
 
     const val SHIELD_SIDE_EXPAND_RATIO = 0.22f
     const val SHIELD_TOP_HAIR_EXPAND_RATIO = 0.36f
     const val SHIELD_BOTTOM_CHIN_EXPAND_RATIO = 0.16f
+    const val SHIELD_MIN_VERTICAL_RATIO = 1.24f
+    const val SHIELD_CORNER_RADIUS_RATIO = 0.26f
+    const val SHIELD_FEATHER_RADIUS_RATIO = 0.18f
 
     // Tight forehead-to-chin oval framing (excludes scalp hair, side hair, and background).
     const val OVAL_SIDE_EXPAND_RATIO = 0.03f
@@ -403,8 +408,10 @@ object BlurRenderer {
     }
 
     /**
-     * Computes a soft rounded-square/rectangular Shield Mode box covering the FULL face
+     * Computes a soft **vertical** rounded-rectangle Shield Mode box covering the FULL face
      * PLUS scalp hair above the forehead and side hair/ears while clamping to frame bounds.
+     * Gently enforces a vertical portrait aspect ratio (`height >= width * 1.24`) on single
+     * targets so even wide/close-up faces receive a clean vertical rounded rectangle.
      */
     fun computeShieldFaceAndHairBox(
         faceRect: RectF,
@@ -418,9 +425,20 @@ object BlurRenderer {
         val topPad = fh * if (isMergedGroup) 0.38f else SHIELD_TOP_HAIR_EXPAND_RATIO
         val bottomPad = fh * if (isMergedGroup) 0.20f else SHIELD_BOTTOM_CHIN_EXPAND_RATIO
         val l = (faceRect.left - sidePad).coerceIn(0f, maxWidth)
-        val t = (faceRect.top - topPad).coerceIn(0f, maxHeight)
+        var t = (faceRect.top - topPad).coerceIn(0f, maxHeight)
         val r = (faceRect.right + sidePad).coerceIn(l + 2f, maxWidth)
-        val b = (faceRect.bottom + bottomPad).coerceIn(t + 2f, maxHeight)
+        var b = (faceRect.bottom + bottomPad).coerceIn(t + 2f, maxHeight)
+
+        if (!isMergedGroup) {
+            val boxW = r - l
+            val boxH = b - t
+            val minVerticalH = boxW * SHIELD_MIN_VERTICAL_RATIO
+            if (boxH < minVerticalH) {
+                val extra = minVerticalH - boxH
+                t = (t - extra * 0.42f).coerceIn(0f, maxHeight)
+                b = (b + extra * 0.58f).coerceIn(t + 2f, maxHeight)
+            }
+        }
         return RectF(l, t, r, b)
     }
 
@@ -570,9 +588,9 @@ object BlurRenderer {
         if (cw <= 1 || ch <= 1) return null
         return runCatching {
             val crop = Bitmap.createBitmap(source, clampedLeft, clampedTop, cw, ch)
-            // Very dense Gaussian blur pyramid (@shield_blur_overlay) suppressing facial details cleanly.
-            val factor1 = (12f + intensity * 18f).roundToInt().coerceIn(12, 30)
-            val factor2 = (factor1 * 1.85f).roundToInt().coerceIn(18, 46)
+            // Extra-dense Gaussian blur pyramid (@shield_blur_overlay) suppressing all details cleanly.
+            val factor1 = (14f + intensity * 18f).roundToInt().coerceIn(14, 32)
+            val factor2 = (factor1 * 1.90f).roundToInt().coerceIn(22, 50)
             val targetW = max(2, cw / factor2)
             val targetH = max(2, ch / factor2)
 
@@ -602,8 +620,42 @@ object BlurRenderer {
     }
 
     /**
-     * Creates a strong natural-color Gaussian blurred patch for **Media Mode (swapped)** & Smart Lock:
-     * deeper progressive blur pyramid + stronger veil alpha to suppress details behind the box.
+     * Computes the vertical neutral gradient gray trio `(topColor, midColor, bottomColor)` for
+     * Shield Mode boxes, lightly harmonized with [baseGray] so the blur blends naturally while
+     * staying unmistakably a soft gradient gray (lighter top -> balanced mid -> deeper bottom).
+     */
+    fun computeShieldGradientGrayColors(baseGray: Int): Triple<Int, Int, Int> {
+        val br = Color.red(baseGray).toFloat()
+        val bg = Color.green(baseGray).toFloat()
+        val bb = Color.blue(baseGray).toFloat()
+        // Neutralize slight warm/brown drift so Shield Mode stays cleanly cool/neutral gray.
+        val luma = 0.299f * br + 0.587f * bg + 0.114f * bb
+        val midR = (luma * 0.86f + br * 0.14f).coerceIn(120f, 194f)
+        val midG = (luma * 0.88f + bg * 0.12f).coerceIn(122f, 196f)
+        val midB = (luma * 0.84f + bb * 0.16f + 3f).coerceIn(126f, 202f)
+
+        val topColor = Color.rgb(
+            (midR + SHIELD_GRADIENT_TOP_LUMA_BOOST).roundToInt().coerceIn(0, 255),
+            (midG + SHIELD_GRADIENT_TOP_LUMA_BOOST).roundToInt().coerceIn(0, 255),
+            (midB + SHIELD_GRADIENT_TOP_LUMA_BOOST + 2f).roundToInt().coerceIn(0, 255)
+        )
+        val midColor = Color.rgb(
+            midR.roundToInt().coerceIn(0, 255),
+            midG.roundToInt().coerceIn(0, 255),
+            midB.roundToInt().coerceIn(0, 255)
+        )
+        val bottomColor = Color.rgb(
+            (midR - SHIELD_GRADIENT_BOTTOM_LUMA_DROP).roundToInt().coerceIn(0, 255),
+            (midG - SHIELD_GRADIENT_BOTTOM_LUMA_DROP).roundToInt().coerceIn(0, 255),
+            (midB - SHIELD_GRADIENT_BOTTOM_LUMA_DROP + 2f).roundToInt().coerceIn(0, 255)
+        )
+        return Triple(topColor, midColor, bottomColor)
+    }
+
+    /**
+     * Creates a strong, homogeneous vertical gradient-gray Gaussian blurred patch for **Shield Mode**
+     * & Smart Lock: deep progressive blur pyramid + smooth light-to-slate neutral gray vertical gradient
+     * that thoroughly obscures details while retaining a gentle natural tonal gradient underneath.
      */
     fun createNaturalHazyBoxPatch(
         source: Bitmap,
@@ -616,6 +668,7 @@ object BlurRenderer {
     ): Bitmap? {
         val blurred = createNaturalGaussianPatch(source, left, top, safeW, safeH, intensity) ?: return null
         val veilColor = computeShieldSilverGrayColor(source, left, top, safeW, safeH, grayscale)
+        val (topRgb, midRgb, botRgb) = computeShieldGradientGrayColors(veilColor)
         val c = Canvas(blurred)
         if (grayscale) {
             val cm = ColorMatrix().apply { setSaturation(0f) }
@@ -624,21 +677,19 @@ object BlurRenderer {
             c.drawBitmap(copy, 0f, 0f, paint)
             if (!copy.isRecycled) copy.recycle()
         }
-        val vr = Color.red(veilColor)
-        val vg = Color.green(veilColor)
-        val vb = Color.blue(veilColor)
-        val midAlpha = (182 + (intensity.coerceIn(0.25f, 1.0f) * 44)).roundToInt().coerceIn(178, 226)
-        val topAlpha = (midAlpha - 12).coerceIn(166, 214)
-        val botAlpha = (midAlpha + 10).coerceIn(190, 236)
+        val clampedIntensity = intensity.coerceIn(0.25f, 1.0f)
+        val midAlpha = (186f + clampedIntensity * 42f).roundToInt().coerceIn(182, 228)
+        val topAlpha = (midAlpha - 12).coerceIn(170, 218)
+        val botAlpha = (midAlpha + 10).coerceIn(192, 238)
         val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = android.graphics.LinearGradient(
                 0f, 0f, 0f, blurred.height.toFloat(),
                 intArrayOf(
-                    Color.argb(topAlpha, vr, vg, vb),
-                    Color.argb(midAlpha, vr, vg, vb),
-                    Color.argb(botAlpha, vr, vg, vb)
+                    Color.argb(topAlpha, Color.red(topRgb), Color.green(topRgb), Color.blue(topRgb)),
+                    Color.argb(midAlpha, Color.red(midRgb), Color.green(midRgb), Color.blue(midRgb)),
+                    Color.argb(botAlpha, Color.red(botRgb), Color.green(botRgb), Color.blue(botRgb))
                 ),
-                floatArrayOf(0f, 0.5f, 1f),
+                floatArrayOf(0f, 0.50f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
@@ -773,10 +824,10 @@ object BlurRenderer {
 
         val alphaBmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
         val ac = Canvas(alphaBmp)
-        val featherPx = (min(safeW, safeH) * 0.15f).coerceIn(6f, 40f)
+        val featherPx = (min(safeW, safeH) * SHIELD_FEATHER_RADIUS_RATIO).coerceIn(7f, 44f)
         val inset = featherPx * 0.85f
         val innerRect = RectF(inset, inset, safeW - inset, safeH - inset)
-        val corner = (min(innerRect.width(), innerRect.height()) * 0.20f).coerceIn(12f, 44f)
+        val corner = (min(innerRect.width(), innerRect.height()) * SHIELD_CORNER_RADIUS_RATIO).coerceIn(14f, 54f)
         val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             setStyle(Paint.Style.FILL)
@@ -1001,7 +1052,7 @@ object BlurRenderer {
             isMergedGroup = isMergedGroup
         ) ?: return null
 
-        val featherPx = (min(safeW, safeH) * 0.15f).coerceIn(6f, 40f)
+        val featherPx = (min(safeW, safeH) * SHIELD_FEATHER_RADIUS_RATIO).coerceIn(7f, 44f)
         val inset = featherPx * 0.85f
         canvas.drawBitmap(
             masked,
@@ -1066,8 +1117,9 @@ object BlurRenderer {
     }
 
     /**
-     * Draws a soft feathered rounded square/rectangle Shield Mode occlusion overlay for live
-     * video frames where reading back a full GPU blur patch every VSYNC would stall playback.
+     * Draws a soft feathered **vertical** rounded-rectangle Shield Mode gradient-gray overlay
+     * for live video frames where reading back a full GPU blur patch every VSYNC would stall playback.
+     * Zero frame/border strokes and silky soft rounded edges.
      */
     fun drawSoftFeatheredShieldOverlay(
         canvas: Canvas,
@@ -1079,15 +1131,25 @@ object BlurRenderer {
         isMergedGroup: Boolean = false
     ) {
         if (boxRect.width() <= 2f || boxRect.height() <= 2f) return
-        val featherPx = (min(boxRect.width(), boxRect.height()) * 0.16f).coerceIn(6f, 38f)
-        val corner = (min(boxRect.width(), boxRect.height()) * 0.20f).coerceIn(12f, 44f)
-        val alphaScale = intensity.coerceIn(0.55f, 1.0f)
-        val r = Color.red(rgbColor)
-        val g = Color.green(rgbColor)
-        val b = Color.blue(rgbColor)
+        val featherPx = (min(boxRect.width(), boxRect.height()) * SHIELD_FEATHER_RADIUS_RATIO).coerceIn(7f, 44f)
+        val corner = (min(boxRect.width(), boxRect.height()) * SHIELD_CORNER_RADIUS_RATIO).coerceIn(14f, 54f)
+        val clampedIntensity = intensity.coerceIn(0.45f, 1.0f)
+        val (topRgb, midRgb, botRgb) = computeShieldGradientGrayColors(rgbColor)
+        val midAlpha = (212f + clampedIntensity * 38f).roundToInt().coerceIn(188, 250)
+        val topAlpha = (midAlpha - 14).coerceIn(174, 240)
+        val botAlpha = (midAlpha + 6).coerceIn(194, 252)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.argb((248f * alphaScale).roundToInt().coerceIn(170, 250), r, g, b)
+            shader = android.graphics.LinearGradient(
+                boxRect.left, boxRect.top, boxRect.left, boxRect.bottom,
+                intArrayOf(
+                    Color.argb(topAlpha, Color.red(topRgb), Color.green(topRgb), Color.blue(topRgb)),
+                    Color.argb(midAlpha, Color.red(midRgb), Color.green(midRgb), Color.blue(midRgb)),
+                    Color.argb(botAlpha, Color.red(botRgb), Color.green(botRgb), Color.blue(botRgb))
+                ),
+                floatArrayOf(0f, 0.50f, 1f),
+                Shader.TileMode.CLAMP
+            )
             runCatching { maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
         }
         val applyTilt = !isMergedGroup && abs(rollAngleDeg) >= 0.8f

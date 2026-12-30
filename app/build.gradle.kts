@@ -11,8 +11,8 @@ android {
         applicationId = "com.aistudio.ghaddalbasar.khfpzm"
         minSdk = 24
         targetSdk = 36
-        versionCode = 19
-        versionName = "1.18"
+        versionCode = 20
+        versionName = "1.19"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

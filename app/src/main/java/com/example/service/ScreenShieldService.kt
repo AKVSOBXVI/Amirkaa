@@ -979,7 +979,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                 else -> activeColors[group.groupId] ?: defaultColor
             }
             val tiltDeg = group.rollAngleDeg.coerceIn(-45f, 45f)
-            val applyTilt = !group.isMergedGroup && kotlin.math.abs(tiltDeg) >= 1.5f
+            val applyTilt = !group.isMergedGroup && kotlin.math.abs(tiltDeg) >= 0.8f
 
             if (!group.isSmartLocked && renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup && !group.isFullBody && !group.isOverrideLingerieBody) {
                 // Media Mode (@media_face_mask): smooth feathered organic skin-tone oval covering facial features only.
@@ -1001,12 +1001,12 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                     )
                 }
                 drawRect.set(expandedBox)
-                val corner = (minOf(drawRect.width(), drawRect.height()) * 0.20f).coerceIn(12f, 44f)
-                val featherPx = (minOf(drawRect.width(), drawRect.height()) * 0.15f).coerceIn(6f, 40f)
+                val corner = (minOf(drawRect.width(), drawRect.height()) * BlurRenderer.SHIELD_CORNER_RADIUS_RATIO).coerceIn(14f, 54f)
+                val featherPx = (minOf(drawRect.width(), drawRect.height()) * BlurRenderer.SHIELD_FEATHER_RADIUS_RATIO).coerceIn(7f, 44f)
                 val inset = featherPx * 0.85f
                 val patch = boxPatches[group.groupId]
                 if (patch != null && !patch.isRecycled) {
-                    // Patch already carries silky DST_IN feathered alpha edges & rotation from BlurRenderer.
+                    // Patch already carries silky DST_IN feathered alpha edges & vertical gradient gray from BlurRenderer.
                     canvas.drawBitmap(patch, null, drawRect, patchPaint)
                 } else {
                     if (kotlin.math.abs(featherPx - lastBoxFeatherPx) > 1.5f) {
@@ -1015,7 +1015,22 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                             boxPaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL)
                         }
                     }
-                    boxPaint.color = Color.argb(235, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
+                    if (blurStyle == BlurStyle.SOLID_BLACK || blurStyle == BlurStyle.SOLID_GRAY) {
+                        boxPaint.shader = null
+                        boxPaint.color = Color.argb(235, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
+                    } else {
+                        val (topRgb, midRgb, botRgb) = BlurRenderer.computeShieldGradientGrayColors(rgbColor)
+                        boxPaint.shader = android.graphics.LinearGradient(
+                            drawRect.left, drawRect.top + inset, drawRect.left, drawRect.bottom - inset,
+                            intArrayOf(
+                                Color.argb(218, Color.red(topRgb), Color.green(topRgb), Color.blue(topRgb)),
+                                Color.argb(232, Color.red(midRgb), Color.green(midRgb), Color.blue(midRgb)),
+                                Color.argb(242, Color.red(botRgb), Color.green(botRgb), Color.blue(botRgb))
+                            ),
+                            floatArrayOf(0f, 0.50f, 1f),
+                            android.graphics.Shader.TileMode.CLAMP
+                        )
+                    }
                     if (applyTilt) {
                         canvas.save()
                         canvas.rotate(tiltDeg, drawRect.centerX(), drawRect.centerY())
@@ -1029,6 +1044,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                         corner,
                         boxPaint
                     )
+                    boxPaint.shader = null
                     if (applyTilt) {
                         canvas.restore()
                     }

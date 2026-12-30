@@ -41,16 +41,25 @@ public enum GhaddBlurRenderer {
         }
     }
 
-    /// Generous rounded-box safety margin for Shield Mode `الوجه بالكامل`: covers forehead,
+    /// Generous **vertical** rounded-rectangle safety margin for Shield Mode `الوجه بالكامل`: covers forehead,
     /// eyes, nose, mouth, jawline, ears, and full scalp/side hair so zero features leak.
+    /// Enforces a vertical portrait ratio (`height >= width * 1.24`) clamped safely to `boundsSize`.
     public static func computeShieldFaceBox(faceRect: CGRect, boundsSize: CGSize) -> CGRect {
-        let side = faceRect.width * 0.28
-        let top = faceRect.height * 0.44
-        let bottom = faceRect.height * 0.20
+        let side = faceRect.width * 0.22
+        let top = faceRect.height * 0.38
+        let bottom = faceRect.height * 0.18
         let l = max(0, faceRect.minX - side)
-        let t = max(0, faceRect.minY - top)
+        var t = max(0, faceRect.minY - top)
         let r = min(boundsSize.width, faceRect.maxX + side)
-        let b = min(boundsSize.height, faceRect.maxY + bottom)
+        var b = min(boundsSize.height, faceRect.maxY + bottom)
+        let boxW = max(2, r - l)
+        let boxH = max(2, b - t)
+        let minVerticalH = boxW * 1.24
+        if boxH < minVerticalH {
+            let extra = minVerticalH - boxH
+            t = max(0, t - extra * 0.42)
+            b = min(boundsSize.height, b + extra * 0.58)
+        }
         return CGRect(x: l, y: t, width: max(2, r - l), height: max(2, b - t))
     }
 
@@ -501,9 +510,9 @@ public enum GhaddBlurRenderer {
         ctx.restoreGState()
     }
 
-    /// Renders `@shield_blur_overlay`: very dense multi-radius Gaussian blur over a rounded rectangle
-    /// with **genuinely soft feathered alpha edges** that thoroughly hides facial details while
-    /// **preserving the overall color gradient** of the blurred region behind it (never flat gray).
+    /// Renders `@shield_blur_overlay`: very dense Gaussian blur over a **vertical rounded rectangle**
+    /// with a **smooth vertical neutral gradient gray veil** and **genuinely soft borderless feathered
+    /// alpha edges** that thoroughly obscure details with zero sharp corners or visible frame.
     private static func drawDenseShieldBlurOverlay(
         in ctx: CGContext,
         sourceCGImage: CGImage,
@@ -516,8 +525,8 @@ public enum GhaddBlurRenderer {
     ) {
         let clampedIntensity = max(0.25, min(1.0, intensity))
         let minDim = min(rect.width, rect.height)
-        let corner = max(12, min(46, minDim * 0.22))
-        let featherRadius = max(12, min(42, minDim * 0.16))
+        let corner = max(14, min(54, minDim * 0.26))
+        let featherRadius = max(12, min(44, minDim * 0.18))
 
         ctx.saveGState()
         if abs(rollDeg) >= 0.8 {
@@ -526,10 +535,11 @@ public enum GhaddBlurRenderer {
             ctx.translateBy(x: -rect.midX, y: -rect.midY)
         }
 
-        // Dense Gaussian blur scaled directly by user's Blur Intensity slider (0.25...1.0) while preserving scene gradient.
-        let radius = Double(max(18, min(110, minDim * (0.18 + CGFloat(clampedIntensity) * 0.50))))
+        // Extra-dense Gaussian blur scaled directly by user's Blur Intensity slider (0.25...1.0).
+        let radius = Double(max(24, min(120, minDim * (0.24 + CGFloat(clampedIntensity) * 0.54))))
         let cropRect = rect.intersection(CGRect(origin: .zero, size: imageSize)).integral
         var drewBlurredImage = false
+        var cachedSoftMaskCG: CGImage? = nil
         if cropRect.width >= 4, cropRect.height >= 4,
            let cropped = sourceCGImage.cropping(to: cropRect) {
             let inputCI = CIImage(cgImage: cropped).clampedToExtent()
@@ -540,7 +550,7 @@ public enum GhaddBlurRenderer {
                     let extent = CGRect(origin: .zero, size: cropRect.size)
                     let innerRect = extent.insetBy(dx: min(extent.width * 0.12, featherRadius * 0.55),
                                                    dy: min(extent.height * 0.12, featherRadius * 0.55))
-                    // Build a genuinely soft-feathered alpha mask using CIBlendWithMask + blurred rounded rectangle.
+                    // Build a genuinely soft-feathered alpha mask using CIBlendWithMask + blurred vertical rounded rectangle.
                     let maskPath = CGPath(roundedRect: innerRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
                     if let maskCtx = CGContext(
                         data: nil,
@@ -559,7 +569,7 @@ public enum GhaddBlurRenderer {
                         if let hardMaskCG = maskCtx.makeImage(),
                            let maskBlur = CIFilter(name: "CIGaussianBlur") {
                             maskBlur.setValue(CIImage(cgImage: hardMaskCG).clampedToExtent(), forKey: kCIInputImageKey)
-                            maskBlur.setValue(Double(featherRadius * 0.65), forKey: kCIInputRadiusKey)
+                            maskBlur.setValue(Double(featherRadius * 0.72), forKey: kCIInputRadiusKey)
                             if let softMask = maskBlur.outputImage?.cropped(to: extent),
                                let blend = CIFilter(name: "CIBlendWithMask") {
                                 blend.setValue(output.cropped(to: extent), forKey: kCIInputImageKey)
@@ -569,6 +579,7 @@ public enum GhaddBlurRenderer {
                                    let finalCG = ciContext.createCGImage(featheredOut, from: extent) {
                                     // Draw into exact cropRect (prevents stretching when box meets image edge).
                                     ctx.draw(finalCG, in: cropRect)
+                                    cachedSoftMaskCG = ciContext.createCGImage(softMask, from: extent)
                                     drewBlurredImage = true
                                 }
                             }
@@ -578,44 +589,46 @@ public enum GhaddBlurRenderer {
             }
         }
 
-        // Soft ambient-harmonized fallback or delicate gradient veil (never a flat hard sticker block).
-        if !drewBlurredImage {
-            let fallback = sampleAdaptiveSkinTone(from: sourceCGImage, faceRectTopLeft: rect)
-            let inset = featherRadius * 0.35
-            let path = CGPath(
-                roundedRect: rect.insetBy(dx: inset, dy: inset),
-                cornerWidth: corner,
-                cornerHeight: corner,
-                transform: nil
-            )
-            ctx.setFillColor(red: fallback.r, green: fallback.g, blue: fallback.b, alpha: 0.90)
-            ctx.setShadow(
-                offset: .zero,
-                blur: featherRadius * 1.15,
-                color: CGColor(red: fallback.r, green: fallback.g, blue: fallback.b, alpha: 0.80)
-            )
-            ctx.addPath(path)
-            ctx.fillPath()
-            ctx.setShadow(offset: .zero, blur: 0, color: nil)
-        } else {
-            let sample = sampleAdaptiveSkinTone(from: sourceCGImage, faceRectTopLeft: rect)
-            let veilAlpha = CGFloat(0.16 + Double(clampedIntensity) * 0.14)
-            let inset = featherRadius * 0.55
-            let path = CGPath(
-                roundedRect: rect.insetBy(dx: inset, dy: inset),
-                cornerWidth: corner,
-                cornerHeight: corner,
-                transform: nil
-            )
-            ctx.setFillColor(red: sample.r, green: sample.g, blue: sample.b, alpha: veilAlpha)
-            ctx.setShadow(
-                offset: .zero,
-                blur: featherRadius * 1.05,
-                color: CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: veilAlpha * 0.80)
-            )
-            ctx.addPath(path)
-            ctx.fillPath()
-            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+        // Smooth neutral vertical gradient gray (lighter silver-gray top -> balanced mid -> deeper slate-gray bottom).
+        let sample = sampleAdaptiveSkinTone(from: sourceCGImage, faceRectTopLeft: rect)
+        let sceneLuma = max(0.46, min(0.76, 0.299 * sample.r + 0.587 * sample.g + 0.114 * sample.b))
+        let midGray = 0.65 * 0.72 + sceneLuma * 0.28
+        let topGray = min(0.86, midGray + 0.086)
+        let botGray = max(0.36, midGray - 0.102)
+        let midAlpha = drewBlurredImage ? CGFloat(0.68 + Double(clampedIntensity) * 0.16) : 0.92
+        let topAlpha = max(0.56, midAlpha - 0.05)
+        let botAlpha = min(0.95, midAlpha + 0.05)
+
+        let grayColors = [
+            CGColor(red: topGray - 0.008, green: topGray, blue: topGray + 0.012, alpha: topAlpha),
+            CGColor(red: midGray - 0.008, green: midGray, blue: midGray + 0.012, alpha: midAlpha),
+            CGColor(red: botGray - 0.008, green: botGray, blue: botGray + 0.016, alpha: botAlpha)
+        ] as CFArray
+        let grayStops: [CGFloat] = [0.0, 0.50, 1.0]
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: grayColors, locations: grayStops) {
+            ctx.saveGState()
+            if let softMaskCG = cachedSoftMaskCG, cropRect.width >= 4, cropRect.height >= 4 {
+                ctx.clip(to: cropRect, mask: softMaskCG)
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: cropRect.midX, y: cropRect.minY),
+                    end: CGPoint(x: cropRect.midX, y: cropRect.maxY),
+                    options: []
+                )
+            } else {
+                let inset = featherRadius * 0.35
+                let fallbackRect = rect.insetBy(dx: inset, dy: inset)
+                let path = CGPath(roundedRect: fallbackRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+                ctx.addPath(path)
+                ctx.clip()
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: fallbackRect.midX, y: fallbackRect.minY),
+                    end: CGPoint(x: fallbackRect.midX, y: fallbackRect.maxY),
+                    options: []
+                )
+            }
+            ctx.restoreGState()
         }
 
         if showSmartLockChrome {

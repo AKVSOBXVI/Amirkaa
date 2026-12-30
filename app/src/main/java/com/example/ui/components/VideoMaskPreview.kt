@@ -453,20 +453,38 @@ fun VideoMaskPreviewPlayer(
                             val gt = (b.top * bh).toInt().coerceIn(0, frameBmp.height - 1)
                             val gr = (b.right * bw).toInt().coerceIn(gl + 1, frameBmp.width)
                             val gb = (b.bottom * bh).toInt().coerceIn(gt + 1, frameBmp.height)
-                            outColors[g.groupId] = BlurRenderer.computeSkinToneHazeColor(
-                                source = frameBmp,
-                                left = gl,
-                                top = gt,
-                                safeW = gr - gl,
-                                safeH = gb - gt,
-                                grayscale = settings.grayscaleBlur
-                            )
+                            outColors[g.groupId] = if (
+                                settings.defaultRenderMode == com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX ||
+                                g.isSmartLocked ||
+                                g.isMergedGroup ||
+                                g.isFullBody ||
+                                g.isOverrideLingerieBody
+                            ) {
+                                BlurRenderer.computeShieldSilverGrayColor(
+                                    source = frameBmp,
+                                    left = gl,
+                                    top = gt,
+                                    safeW = gr - gl,
+                                    safeH = gb - gt,
+                                    grayscale = settings.grayscaleBlur
+                                )
+                            } else {
+                                BlurRenderer.computeSkinToneHazeColor(
+                                    source = frameBmp,
+                                    left = gl,
+                                    top = gt,
+                                    safeW = gr - gl,
+                                    safeH = gb - gt,
+                                    grayscale = settings.grayscaleBlur
+                                )
+                            }
                         }
                         coordinators.keys.toList().forEach { id ->
                             if (id !in seenIds) {
                                 val held = coordinators[id]?.step(id, null, nowMs)
                                 if (held == null) {
                                     coordinators.remove(id)
+                                    cachedColors = cachedColors - id
                                 } else {
                                     outGroups.add(
                                         GroupedBlurRegion(
@@ -481,6 +499,7 @@ fun VideoMaskPreviewPlayer(
                                             yawAngleDeg = held.yawAngleDeg
                                         )
                                     )
+                                    cachedColors[id]?.let { outColors[id] = it }
                                 }
                             }
                         }
@@ -755,6 +774,8 @@ private class LiveVideoMaskOverlayView(context: Context) : View(context) {
                 group.isFullBody ||
                 group.isOverrideLingerieBody
             ) {
+                val shieldFallbackGray = BlurRenderer.computeShieldSilverGrayColor(null, 0, 0, 0, 0)
+                val shieldRgb = colors[group.groupId] ?: shieldFallbackGray
                 val boxRect = if (group.isFullBody || group.isOverrideLingerieBody) {
                     BlurRenderer.computeShieldFullBodyBox(faceRectPx, vw, vh)
                 } else {
@@ -764,7 +785,7 @@ private class LiveVideoMaskOverlayView(context: Context) : View(context) {
                     canvas = canvas,
                     boxRect = boxRect,
                     rollAngleDeg = tilt,
-                    rgbColor = rgb,
+                    rgbColor = shieldRgb,
                     intensity = effIntensity,
                     showSmartLockChrome = showSmartLockChrome && (group.isSmartLocked || renderMode == com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX),
                     isMergedGroup = group.isMergedGroup
