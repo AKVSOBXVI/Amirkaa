@@ -135,7 +135,8 @@ data class AppSettings(
     val audioVibrateOnAlert: Boolean = true,
     val femaleAuditThreshold: Float = 0.46f,
     val maleAuditThreshold: Float = 0.50f,
-    val liveStreamPermittedApps: Set<String> = emptySet()
+    val liveStreamPermittedApps: Set<String> = emptySet(),
+    val showSmartLockChrome: Boolean = true
 )
 
 data class ClonedAppTemplate(

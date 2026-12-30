@@ -94,7 +94,8 @@ object BlurRenderer {
         style: BlurStyle = BlurStyle.GAUSSIAN,
         intensity: Float = 0.85f,
         grayscale: Boolean = false,
-        renderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR
+        renderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR,
+        showSmartLockChrome: Boolean = true
     ): Bitmap {
         val result = source.copy(Bitmap.Config.ARGB_8888, true)
         if (groups.isEmpty()) return result
@@ -133,7 +134,8 @@ object BlurRenderer {
                 yawAngleDeg = group.yawAngleDeg,
                 isSmartLocked = group.isSmartLocked,
                 excludeBeard = group.excludeBeard,
-                isFullBody = group.isFullBody || group.isOverrideLingerieBody
+                isFullBody = group.isFullBody || group.isOverrideLingerieBody,
+                showSmartLockChrome = showSmartLockChrome
             )
         }
         return result
@@ -564,9 +566,9 @@ object BlurRenderer {
         if (cw <= 1 || ch <= 1) return null
         return runCatching {
             val crop = Bitmap.createBitmap(source, clampedLeft, clampedTop, cw, ch)
-            // Stronger Gaussian blur pyramid (higher radius factor) to reduce underlying detail bleed.
-            val factor1 = (9f + intensity * 16f).roundToInt().coerceIn(9, 26)
-            val factor2 = (factor1 * 1.65f).roundToInt().coerceIn(14, 38)
+            // Very dense Gaussian blur pyramid (@shield_blur_overlay) suppressing facial details cleanly.
+            val factor1 = (12f + intensity * 18f).roundToInt().coerceIn(12, 30)
+            val factor2 = (factor1 * 1.85f).roundToInt().coerceIn(18, 46)
             val targetW = max(2, cw / factor2)
             val targetH = max(2, ch / factor2)
 
@@ -621,9 +623,9 @@ object BlurRenderer {
         val vr = Color.red(veilColor)
         val vg = Color.green(veilColor)
         val vb = Color.blue(veilColor)
-        val midAlpha = (140 + (intensity.coerceIn(0.25f, 1.0f) * 56)).roundToInt().coerceIn(136, 198)
-        val topAlpha = (midAlpha - 14).coerceIn(120, 184)
-        val botAlpha = (midAlpha + 12).coerceIn(150, 210)
+        val midAlpha = (182 + (intensity.coerceIn(0.25f, 1.0f) * 44)).roundToInt().coerceIn(178, 226)
+        val topAlpha = (midAlpha - 12).coerceIn(166, 214)
+        val botAlpha = (midAlpha + 10).coerceIn(190, 236)
         val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = android.graphics.LinearGradient(
                 0f, 0f, 0f, blurred.height.toFloat(),
@@ -810,7 +812,8 @@ object BlurRenderer {
         yawAngleDeg: Float = 0f,
         isSmartLocked: Boolean = false,
         excludeBeard: Boolean = false,
-        isFullBody: Boolean = false
+        isFullBody: Boolean = false,
+        showSmartLockChrome: Boolean = true
     ) {
         val left = rect.left.roundToInt().coerceIn(0, (source.width - 1).coerceAtLeast(0))
         val top = rect.top.roundToInt().coerceIn(0, (source.height - 1).coerceAtLeast(0))
@@ -818,11 +821,13 @@ object BlurRenderer {
         val safeH = rect.height().roundToInt().coerceAtLeast(2).coerceAtMost(source.height - top)
         if (safeW <= 1 || safeH <= 1) return
 
-        // Swapped mapping:
-        // - Media Mode (MEDIATOR_CONTOUR) & Smart Lock -> STRONG Gaussian blurred rounded box + "قفل ذكي" badge & emerald corners.
-        // - Shield Mode (SHIELD_BOX) -> DARKER organic feathered oval mask (or wide dark graduated full-body box when isFullBody is true).
+        // Locked style mapping (v1.16):
+        // - Shield Mode (SHIELD_BOX / @shield_blur_overlay), Smart Lock, merged groups, or full-body override ->
+        //   very dense soft-edged Gaussian blurred rounded square/rectangle; green corners + "قفل ذكي" badge controlled by showSmartLockChrome.
+        // - Media Mode (MEDIATOR_CONTOUR / @media_face_mask) ->
+        //   smooth feathered organic oval covering facial features ONLY, adapting to surrounding median skin tone & lighting.
         if ((style == BlurStyle.GAUSSIAN || style == BlurStyle.FROSTED_SOLID) &&
-            (isSmartLocked || renderMode == BlurRenderMode.MEDIATOR_CONTOUR || isMergedGroup)
+            (isSmartLocked || renderMode == BlurRenderMode.SHIELD_BOX || isMergedGroup || isFullBody)
         ) {
             val boxRect = drawNaturalHazySoftBox(
                 canvas = canvas,
@@ -834,16 +839,15 @@ object BlurRenderer {
                 isMergedGroup = isMergedGroup,
                 isFullBody = isFullBody
             )
-            if ((isSmartLocked || (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !isMergedGroup)) && boxRect != null) {
+            if (showSmartLockChrome && (isSmartLocked || (renderMode == BlurRenderMode.SHIELD_BOX && !isMergedGroup)) && boxRect != null) {
                 drawSmartLockChrome(canvas, boxRect, rollAngleDeg)
             }
             return
         }
 
-        // Shield Mode (SHIELD_BOX) -> darker organic/oval feathered mask (higher tintStrength, lower luminance),
-        // keeping wide dark graduated full-body coverage when isFullBody / OVERRIDE_LINGERIE_BODY is selected.
+        // Media Mode (MEDIATOR_CONTOUR / @media_face_mask) -> smooth feathered organic oval adapting to skin tone & lighting.
         if (style == BlurStyle.GAUSSIAN || style == BlurStyle.FROSTED_SOLID) {
-            val darkColor = computeDarkShieldSkinToneColor(
+            val skinHazeColor = computeSkinToneHazeColor(
                 source = source,
                 left = left,
                 top = top,
@@ -851,21 +855,6 @@ object BlurRenderer {
                 safeH = safeH,
                 grayscale = grayscale
             )
-            if (isFullBody) {
-                val bodyRect = computeShieldFullBodyBox(
-                    bodyRect = rect,
-                    maxWidth = source.width.toFloat(),
-                    maxHeight = source.height.toFloat()
-                )
-                val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(242, Color.red(darkColor), Color.green(darkColor), Color.blue(darkColor))
-                    val feather = (min(bodyRect.width(), bodyRect.height()) * 0.12f).coerceIn(8f, 36f)
-                    runCatching { maskFilter = BlurMaskFilter(feather, BlurMaskFilter.Blur.NORMAL) }
-                }
-                val corner = (min(bodyRect.width(), bodyRect.height()) * 0.16f).coerceIn(12f, 44f)
-                canvas.drawRoundRect(bodyRect, corner, corner, bodyPaint)
-                return
-            }
             val ovalRect = computeForeheadToChinOvalRect(
                 faceRect = rect,
                 maxWidth = source.width.toFloat(),
@@ -873,9 +862,9 @@ object BlurRenderer {
                 excludeBeard = excludeBeard
             )
             if (contour.size >= 3) {
-                drawOrganicFeatheredContour(canvas, source, contour, ovalRect, darkColor, rollAngleDeg, yawAngleDeg)
+                drawOrganicFeatheredContour(canvas, source, contour, ovalRect, skinHazeColor, rollAngleDeg, yawAngleDeg)
             } else {
-                drawUniformHazyOval(canvas, ovalRect, rollAngleDeg, darkColor, yawAngleDeg = yawAngleDeg)
+                drawUniformHazyOval(canvas, ovalRect, rollAngleDeg, skinHazeColor, yawAngleDeg = yawAngleDeg)
             }
             return
         }
@@ -940,7 +929,7 @@ object BlurRenderer {
             ac.save()
             ac.rotate(rollAngleDeg.coerceIn(-45f, 45f), shapeRect.centerX(), shapeRect.centerY())
         }
-        if (renderMode == BlurRenderMode.SHIELD_BOX && !isMergedGroup) {
+        if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !isMergedGroup) {
             ac.drawOval(shapeRect, maskPaint)
         } else {
             val corner = (min(shapeRect.width(), shapeRect.height()) * 0.14f).coerceIn(6f, 36f)

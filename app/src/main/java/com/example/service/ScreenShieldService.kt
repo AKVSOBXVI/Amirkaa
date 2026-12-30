@@ -577,8 +577,8 @@ class ScreenShieldService : Service() {
             val bottom = if (hasSource) (b.bottom * bh).roundToInt().coerceIn(top + 1, sourceBitmap.height) else 1
             val rw = right - left
             val rh = bottom - top
-            colorMap[group.groupId] = if (activeRenderMode == BlurRenderMode.SHIELD_BOX && !group.isSmartLocked) {
-                BlurRenderer.computeDarkShieldSkinToneColor(
+            colorMap[group.groupId] = if (activeRenderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isSmartLocked && !group.isFullBody && !group.isOverrideLingerieBody) {
+                BlurRenderer.computeSkinToneHazeColor(
                     source = if (hasSource) sourceBitmap else null,
                     left = left,
                     top = top,
@@ -596,7 +596,7 @@ class ScreenShieldService : Service() {
                     grayscale = currentSettings.grayscaleBlur
                 )
             }
-            val needsBoxPatch = hasSource && (group.isSmartLocked || activeRenderMode == BlurRenderMode.MEDIATOR_CONTOUR || group.isMergedGroup)
+            val needsBoxPatch = hasSource && (group.isSmartLocked || activeRenderMode == BlurRenderMode.SHIELD_BOX || group.isMergedGroup || group.isFullBody || group.isOverrideLingerieBody)
             if (needsBoxPatch && currentSettings.blurStyle != BlurStyle.SOLID_BLACK && currentSettings.blurStyle != BlurStyle.SOLID_GRAY) {
                 val expanded = if (group.isFullBody || group.isOverrideLingerieBody) {
                     BlurRenderer.computeShieldFullBodyBox(
@@ -637,7 +637,8 @@ class ScreenShieldService : Service() {
                 boxPatches = patchMap,
                 style = currentSettings.blurStyle,
                 intensity = currentSettings.blurIntensity,
-                renderMode = activeRenderMode
+                renderMode = activeRenderMode,
+                showSmartLockChrome = currentSettings.showSmartLockChrome
             )
         }
     }
@@ -835,6 +836,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
     private var blurStyle: BlurStyle = BlurStyle.GAUSSIAN
     private var blurIntensity: Float = 0.85f
     private var renderMode: BlurRenderMode = BlurRenderMode.SHIELD_BOX
+    private var showSmartLockChrome: Boolean = true
     private var lastUpdateUptimeMs: Long = 0L
     private var lastDrawUptimeMs: Long = 0L
     private var vsyncActive = false
@@ -890,7 +892,8 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         boxPatches: Map<String, Bitmap> = emptyMap(),
         style: BlurStyle,
         intensity: Float,
-        renderMode: BlurRenderMode
+        renderMode: BlurRenderMode,
+        showSmartLockChrome: Boolean = true
     ) {
         val prevPatches = this.boxPatches
         this.groups = groups.filter {
@@ -901,6 +904,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
         this.blurStyle = style
         this.blurIntensity = intensity.coerceIn(0.25f, 1.0f)
         this.renderMode = renderMode
+        this.showSmartLockChrome = showSmartLockChrome
         val now = SystemClock.uptimeMillis()
         this.lastUpdateUptimeMs = if (this.groups.isEmpty()) 0L else now
         this.lastDrawUptimeMs = now
@@ -977,22 +981,10 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
             val tiltDeg = group.rollAngleDeg.coerceIn(-45f, 45f)
             val applyTilt = !group.isMergedGroup && kotlin.math.abs(tiltDeg) >= 1.5f
 
-            if (!group.isSmartLocked && renderMode == BlurRenderMode.SHIELD_BOX && !group.isMergedGroup) {
-                // Shield Mode (swapped): darker organic oval mask, or wide dark full-body mask when selected.
-                if (group.isFullBody || group.isOverrideLingerieBody) {
-                    val bodyBox = BlurRenderer.computeShieldFullBodyBox(faceRectPx, vw, vh)
-                    val feather = (minOf(bodyBox.width(), bodyBox.height()) * 0.12f).coerceIn(8f, 36f)
-                    if (kotlin.math.abs(feather - lastBoxFeatherPx) > 1.5f) {
-                        lastBoxFeatherPx = feather
-                        runCatching { boxPaint.maskFilter = BlurMaskFilter(feather, BlurMaskFilter.Blur.NORMAL) }
-                    }
-                    boxPaint.color = Color.argb(242, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
-                    val corner = (minOf(bodyBox.width(), bodyBox.height()) * 0.16f).coerceIn(12f, 44f)
-                    canvas.drawRoundRect(bodyBox, corner, corner, boxPaint)
-                } else {
-                    val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
-                    BlurRenderer.drawUniformHazyOval(canvas, oval, tiltDeg, rgbColor, ovalPaint)
-                }
+            if (!group.isSmartLocked && renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup && !group.isFullBody && !group.isOverrideLingerieBody) {
+                // Media Mode (@media_face_mask): smooth feathered organic skin-tone oval covering facial features only.
+                val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
+                BlurRenderer.drawUniformHazyOval(canvas, oval, tiltDeg, rgbColor, ovalPaint, yawAngleDeg = group.yawAngleDeg)
             } else {
                 val expandedBox = if (group.isFullBody || group.isOverrideLingerieBody) {
                     BlurRenderer.computeShieldFullBodyBox(
@@ -1041,7 +1033,7 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                         canvas.restore()
                     }
                 }
-                if (group.isSmartLocked || (renderMode == BlurRenderMode.MEDIATOR_CONTOUR && !group.isMergedGroup)) {
+                if (showSmartLockChrome && (group.isSmartLocked || (renderMode == BlurRenderMode.SHIELD_BOX && !group.isMergedGroup))) {
                     val chromeRect = RectF(
                         drawRect.left + inset,
                         drawRect.top + inset,

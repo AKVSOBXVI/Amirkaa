@@ -335,10 +335,10 @@ class FaceIdentityTrackingTest {
             groups = groups,
             style = BlurStyle.GAUSSIAN,
             intensity = 0.90f,
-            renderMode = BlurRenderMode.SHIELD_BOX
+            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
         )
 
-        // 1. Inner core completely occludes all facial features with identical uniform DARK brownish-gray color.
+        // 1. Inner core completely occludes all facial features with identical uniform warm skin-toned haze.
         val pxLeftEye = out.getPixel(leftEyeX, eyeY)
         val pxRightEye = out.getPixel(rightEyeX, eyeY)
         val pxNose = out.getPixel(noseX, noseY)
@@ -350,10 +350,10 @@ class FaceIdentityTrackingTest {
         val r = Color.red(pxNose)
         val g = Color.green(pxNose)
         val b = Color.blue(pxNose)
-        assertTrue("Expected warm darker brownish-gray tone (r>=g>=b), got rgb($r,$g,$b)", r >= g && g >= b)
-        assertTrue("Expected darkened Shield organic oval R in 55..95, got $r", r in 55..95)
-        assertTrue("Expected darkened Shield organic oval G in 48..88, got $g", g in 48..88)
-        assertTrue("Expected darkened Shield organic oval B in 44..82, got $b", b in 44..82)
+        assertTrue("Expected warm earthy brownish-gray tone (r>=g>=b), got rgb($r,$g,$b)", r >= g && g >= b)
+        assertTrue("Expected Media Mode organic oval R in 105..140, got $r", r in 105..140)
+        assertTrue("Expected Media Mode organic oval G in 95..130, got $g", g in 95..130)
+        assertTrue("Expected Media Mode organic oval B in 88..122, got $b", b in 88..122)
 
         // 2. Hair above forehead and background outside cheeks stay untouched.
         assertEquals("Scalp hair must remain unmasked", hairColor, out.getPixel(150, 50))
@@ -380,7 +380,7 @@ class FaceIdentityTrackingTest {
             groups = groups.map { it.copy(rollAngleDeg = 30f) },
             style = BlurStyle.GAUSSIAN,
             intensity = 0.90f,
-            renderMode = BlurRenderMode.SHIELD_BOX
+            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
         )
         // Center remains identically occluded under head tilt.
         assertEquals(pxNose, tiltedOut.getPixel(oval.centerX().toInt(), oval.centerY().toInt()))
@@ -468,7 +468,7 @@ class FaceIdentityTrackingTest {
             groups = groups,
             style = BlurStyle.GAUSSIAN,
             intensity = 0.90f,
-            renderMode = BlurRenderMode.SHIELD_BOX
+            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
         )
 
         val eyePx = out.getPixel(126, 150)

@@ -206,6 +206,7 @@ fun GhaddAlBasarApp(
                         onTargetChange = viewModel::setBlurTarget,
                         onSmartLockEnabledChange = viewModel::setSmartLockEnabled,
                         onSmartLockBlurOthersChange = viewModel::setSmartLockBlurOthers,
+                        onShowSmartLockChromeChange = viewModel::setShowSmartLockChrome,
                         onAudioSensitivityChange = viewModel::setAudioSensitivity,
                         onAudioActionModeChange = viewModel::setAudioActionMode,
                         onOpenAppsTab = { currentTab = AppTab.APPS }

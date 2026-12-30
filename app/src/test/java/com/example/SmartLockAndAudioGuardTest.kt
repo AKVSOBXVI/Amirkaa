@@ -110,41 +110,51 @@ class SmartLockAndAudioGuardTest {
             bounds = bounds
         )
 
-        val mediaBoxBmp = BlurRenderer.renderGroupedMasks(
+        val mediaOvalBmp = BlurRenderer.renderGroupedMasks(
             source = src,
             groups = listOf(baseGroup),
             style = BlurStyle.GAUSSIAN,
             intensity = 0.85f,
             renderMode = BlurRenderMode.MEDIATOR_CONTOUR
         )
-        val shieldOvalBmp = BlurRenderer.renderGroupedMasks(
+        val shieldBoxWithChrome = BlurRenderer.renderGroupedMasks(
             source = src,
             groups = listOf(baseGroup),
             style = BlurStyle.GAUSSIAN,
             intensity = 0.85f,
-            renderMode = BlurRenderMode.SHIELD_BOX
+            renderMode = BlurRenderMode.SHIELD_BOX,
+            showSmartLockChrome = true
+        )
+        val shieldBoxNoChrome = BlurRenderer.renderGroupedMasks(
+            source = src,
+            groups = listOf(baseGroup),
+            style = BlurStyle.GAUSSIAN,
+            intensity = 0.85f,
+            renderMode = BlurRenderMode.SHIELD_BOX,
+            showSmartLockChrome = false
         )
         val smartLockBmp = BlurRenderer.renderGroupedMasks(
             source = src,
             groups = listOf(baseGroup.copy(isSmartLocked = true)),
             style = BlurStyle.GAUSSIAN,
             intensity = 0.85f,
-            renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+            renderMode = BlurRenderMode.SHIELD_BOX,
+            showSmartLockChrome = true
         )
 
-        // Swapped Media Mode (MEDIATOR_CONTOUR) produces a stronger Gaussian blurred box (left != right, NOT flat solid fill).
-        val mdLeft = mediaBoxBmp.getPixel(95, 130)
-        val mdRight = mediaBoxBmp.getPixel(165, 130)
-        assertNotEquals("Media box must preserve soft natural color variation, not flat solid fill", mdLeft, mdRight)
-        assertTrue("Media box must still differ noticeably across warm/cool regions", abs(Color.red(mdLeft) - Color.red(mdRight)) > 6)
+        // Locked Media Mode (@media_face_mask / MEDIATOR_CONTOUR) produces a completely uniform organic oval core (left == right).
+        val mdLeft = mediaOvalBmp.getPixel(105, 130)
+        val mdRight = mediaOvalBmp.getPixel(155, 130)
+        assertEquals("Media organic oval core must be completely uniform", mdLeft, mdRight)
 
-        // Swapped Shield Mode (SHIELD_BOX) produces a completely uniform darker organic oval core (left == right).
-        val shLeft = shieldOvalBmp.getPixel(105, 130)
-        val shRight = shieldOvalBmp.getPixel(155, 130)
-        assertEquals("Shield dark organic oval core must be completely uniform", shLeft, shRight)
+        // Locked Shield Mode (@shield_blur_overlay / SHIELD_BOX) produces a very dense soft Gaussian blurred box (left != right, heavily softened).
+        val shLeft = shieldBoxWithChrome.getPixel(95, 130)
+        val shRight = shieldBoxWithChrome.getPixel(165, 130)
+        assertNotEquals("Shield dense blurred box must retain soft natural gradient, not flat fill", shLeft, shRight)
+        assertTrue("Shield dense box must heavily compress raw warm/cool contrast", abs(Color.red(shLeft) - Color.red(shRight)) < 60)
 
-        // Smart Lock renders strong blurred box + corner/badge chrome distinct from darker Shield oval.
-        assertNotEquals(shieldOvalBmp.getPixel(95, 130), smartLockBmp.getPixel(95, 130))
+        // Smart Lock renders dense blurred box distinct from Media organic oval.
+        assertNotEquals(mediaOvalBmp.getPixel(95, 130), smartLockBmp.getPixel(95, 130))
         // Check subtle chrome corner pixels differ from untouched background above top edge (badge area).
         var chromePixels = 0
         for (y in 18 until 58 step 2) {
@@ -154,21 +164,26 @@ class SmartLockAndAudioGuardTest {
         }
         assertTrue("Smart Lock badge/corners must render visibly above target", chromePixels > 10)
 
-        // Verify subtle soft green tracking corner/border chrome renders distinctly.
-        var greenChromePixels = 0
-        for (y in 20 until 215 step 2) {
-            for (x in 50 until 210 step 2) {
-                val px = smartLockBmp.getPixel(x, y)
-                if (px != src.getPixel(x, y) && Color.green(px) > Color.red(px) + 20 && Color.green(px) > Color.blue(px) + 10) {
-                    greenChromePixels++
+        // Verify subtle soft green tracking corner/border chrome renders when showSmartLockChrome = true and hides when false.
+        fun countGreenChrome(bmp: Bitmap): Int {
+            var count = 0
+            for (y in 20 until 215 step 2) {
+                for (x in 50 until 210 step 2) {
+                    val px = bmp.getPixel(x, y)
+                    if (px != src.getPixel(x, y) && Color.green(px) > Color.red(px) + 20 && Color.green(px) > Color.blue(px) + 10) {
+                        count++
+                    }
                 }
             }
+            return count
         }
-        assertTrue("Smart Lock must render subtle green tracking corners/badge accents", greenChromePixels > 8)
+        assertTrue("Shield box must render green tracking corners/badge when toggle is ON", countGreenChrome(shieldBoxWithChrome) > 8)
+        assertEquals("Shield box must hide green tracking corners/badge when toggle is OFF", 0, countGreenChrome(shieldBoxNoChrome))
 
         src.recycle()
-        mediaBoxBmp.recycle()
-        shieldOvalBmp.recycle()
+        mediaOvalBmp.recycle()
+        shieldBoxWithChrome.recycle()
+        shieldBoxNoChrome.recycle()
         smartLockBmp.recycle()
     }
 
@@ -812,7 +827,8 @@ class SmartLockAndAudioGuardTest {
             maleAuditThreshold = 0.56f,
             liveStreamPermittedApps = setOf("youtube", "tiktok"),
             liveFaceBlurEnabled = false,
-            liveRenderMode = com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX
+            liveRenderMode = com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX,
+            showSmartLockChrome = false
         )
 
         val encoded = com.example.data.SettingsBackupManager.encodeProfile(original)

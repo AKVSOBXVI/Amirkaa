@@ -4,8 +4,8 @@ import CoreGraphics
 /// Version metadata for the standalone iOS (Swift / SwiftUI) codebase, kept separate from Android Kotlin sources.
 public enum GhaddAppMeta {
     public static let bundleIdentifier = "com.aistudio.ghaddalbasar.khfpzm.ios"
-    public static let versionName = "1.15"
-    public static let buildNumber = 16
+    public static let versionName = "1.16"
+    public static let buildNumber = 17
     public static let overrideLingerieBodyIntensity: Float = 1.0
     public static let screenReadAuditIntervalMs: Double = 1800.0
     /// Grace window keeping the pinned track alive silently across transient detector drops (1500ms–2500ms).
@@ -67,17 +67,17 @@ public enum BlurStyle: String, Codable, CaseIterable, Identifiable {
 }
 
 public enum BlurRenderMode: String, Codable, CaseIterable, Identifiable {
-    /// Media Mode (swapped): strong rounded square/rectangle Gaussian blurred box with Smart Lock chrome & corners.
+    /// Unified `@media_face_mask`: smooth feathered skin-tone oval covering facial features ONLY (hair, hat, beard, clothes excluded).
     case mediatorContour = "MEDIATOR_CONTOUR"
-    /// Shield Mode (swapped): darker organic/oval feathered mask (plus wide dark full-body coverage when selected).
+    /// Unified `@shield_blur_overlay`: very dense soft-edged blurred box covering full face/body with optional Smart Lock chrome toggle.
     case shieldBox = "SHIELD_BOX"
 
     public var id: String { rawValue }
 
     public var displayNameAr: String {
         switch self {
-        case .mediatorContour: return "الوسيط (مربع ضبابي + قفل ذكي)"
-        case .shieldBox: return "الدرع (قناع عضوي داكن)"
+        case .mediatorContour: return "الوسيط (قناع الوجه العضوي)"
+        case .shieldBox: return "الدرع (تمويه كثيف ناعم)"
         }
     }
 }
@@ -199,6 +199,8 @@ public struct AppSettings: Codable, Equatable {
     public var blurIntensity: Float = 0.90
     public var smartLockEnabled: Bool = true
     public var smartLockBlurOthers: Bool = true
+    /// Toggle for green tracking lines/corners and the "قفل ذكي" badge on Shield Mode overlays.
+    public var showSmartLockChrome: Bool = true
     public var femaleAuditThreshold: Float = 0.44
     public var maleAuditThreshold: Float = 0.52
     public var liveStreamPermittedApps: Set<String> = []

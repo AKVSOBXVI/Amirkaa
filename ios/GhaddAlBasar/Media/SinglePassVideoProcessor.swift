@@ -115,7 +115,12 @@ public final class SinglePassVideoProcessor {
 
             // Render layer strictly reads the immutable front buffer (zero clear / zero blink).
             let regionsToRender = doubleBuffer.readFrontBuffer()
-            renderMasksOntoPixelBuffer(pixelBuffer, regions: regionsToRender, renderMode: renderMode)
+            renderMasksOntoPixelBuffer(
+                pixelBuffer,
+                regions: regionsToRender,
+                renderMode: renderMode,
+                showSmartLockChrome: settings.showSmartLockChrome
+            )
 
             while !videoInput.isReadyForMoreMediaData {
                 try await Task.sleep(nanoseconds: 2_000_000)
@@ -224,7 +229,8 @@ public final class SinglePassVideoProcessor {
     private func renderMasksOntoPixelBuffer(
         _ pixelBuffer: CVPixelBuffer,
         regions: [TrackedBlurRegion],
-        renderMode: BlurRenderMode
+        renderMode: BlurRenderMode,
+        showSmartLockChrome: Bool
     ) {
         guard !regions.isEmpty else { return }
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
@@ -252,7 +258,8 @@ public final class SinglePassVideoProcessor {
             sourceCGImage: baseCG,
             in: ctx,
             size: CGSize(width: w, height: h),
-            renderMode: renderMode
+            renderMode: renderMode,
+            showSmartLockChrome: showSmartLockChrome
         )
     }
 }

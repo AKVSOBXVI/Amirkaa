@@ -85,6 +85,7 @@ fun ProtectionShieldScreen(
     onTargetChange: (com.example.domain.model.BlurTarget) -> Unit = {},
     onSmartLockEnabledChange: (Boolean) -> Unit = {},
     onSmartLockBlurOthersChange: (Boolean) -> Unit = {},
+    onShowSmartLockChromeChange: (Boolean) -> Unit = {},
     onAudioSensitivityChange: (AudioSensitivity) -> Unit = {},
     onAudioActionModeChange: (AudioActionMode) -> Unit = {},
     onOpenAppsTab: () -> Unit = {}
@@ -268,20 +269,20 @@ fun ProtectionShieldScreen(
                     )
                 }
                 GhaddSegmentedTabs(
-                    labels = listOf("الوسيط (مربع ضبابي قوي)", "الدرع (قناع عضوي داكن)"),
-                    selectedIndex = if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR) 0 else 1,
+                    labels = listOf("الدرع (تمويه كثيف ناعم)", "الوسيط (قناع الوجه العضوي)"),
+                    selectedIndex = if (renderMode == BlurRenderMode.SHIELD_BOX) 0 else 1,
                     onSelect = { idx ->
                         switchRenderMode(
-                            if (idx == 0) BlurRenderMode.MEDIATOR_CONTOUR else BlurRenderMode.SHIELD_BOX
+                            if (idx == 0) BlurRenderMode.SHIELD_BOX else BlurRenderMode.MEDIATOR_CONTOUR
                         )
                     },
                     testTagPrefix = "shield_render_mode_tab"
                 )
                 Text(
-                    text = if (renderMode == BlurRenderMode.MEDIATOR_CONTOUR) {
-                        "مربع/مستطيل بتمويه Gaussian أقوى وتغطية أوضح للتفاصيل مع شارة «قفل ذكي» وزوايا تتبع خضراء."
+                    text = if (renderMode == BlurRenderMode.SHIELD_BOX) {
+                        "تمويه مربع/مستطيل ضبابي كثيف جداً بحواف ناعمة يغطي ملامح الشخص بالكامل دون إظهار تفاصيل واضحة، مع إمكانية إظهار أو إخفاء الخطوط الخضراء وشارة «قفل ذكي»."
                     } else {
-                        "قناع عضوي داكن الحواف (tintStrength أعلى) يغطي ملامح الوجه ويستثني الشعر واللحية، مع دعم تغطية الجسم الكامل عند اختياره."
+                        "قناع وجه بيضاوي عضوي ناعم متدرج الحواف يتكيّف مع لون البشرة والإضاءة ويغطي ملامح الوجه فقط مع إبقاء الشعر والقبعة واللحية والملابس واضحة."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -387,6 +388,30 @@ fun ProtectionShieldScreen(
                             uncheckedBorderColor = MaterialTheme.colorScheme.outline
                         ),
                         modifier = Modifier.testTag("shield_smart_lock_others_switch")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "إظهار الخطوط والزوايا الخضراء وشارة «قفل ذكي»",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    Switch(
+                        checked = settings.showSmartLockChrome,
+                        onCheckedChange = onShowSmartLockChromeChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surface,
+                            uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier.testTag("shield_smart_lock_chrome_toggle")
                     )
                 }
                 if (smartLockState != SmartLockState.UNLOCKED && status != ScreenShieldStatus.STOPPED) {

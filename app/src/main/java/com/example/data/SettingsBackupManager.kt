@@ -51,7 +51,8 @@ data class GhaddSettingsProfile(
     val maleAuditThreshold: Float = 0.50f,
     val liveStreamPermittedApps: Set<String> = emptySet(),
     val liveFaceBlurEnabled: Boolean = true,
-    val liveRenderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR
+    val liveRenderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR,
+    val showSmartLockChrome: Boolean = true
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -84,7 +85,8 @@ data class GhaddSettingsProfile(
             maleAuditThreshold = settings.maleAuditThreshold.coerceIn(0.35f, 0.75f),
             liveStreamPermittedApps = settings.liveStreamPermittedApps.toSet(),
             liveFaceBlurEnabled = liveFaceBlurEnabled,
-            liveRenderMode = liveRenderMode
+            liveRenderMode = liveRenderMode,
+            showSmartLockChrome = settings.showSmartLockChrome
         )
     }
 }
@@ -120,6 +122,7 @@ object SettingsBackupManager {
             put("liveStreamPermittedApps", buildJsonArray { profile.liveStreamPermittedApps.sorted().forEach { add(JsonPrimitive(it)) } })
             put("liveFaceBlurEnabled", profile.liveFaceBlurEnabled)
             put("liveRenderMode", profile.liveRenderMode.name)
+            put("showSmartLockChrome", profile.showSmartLockChrome)
         }
         return json.encodeToString(JsonObject.serializer(), obj)
     }
@@ -156,7 +159,8 @@ object SettingsBackupManager {
             maleAuditThreshold = (root.floatValue("maleAuditThreshold") ?: 0.50f).coerceIn(0.35f, 0.75f),
             liveStreamPermittedApps = root.stringSetValue("liveStreamPermittedApps"),
             liveFaceBlurEnabled = root.booleanValue("liveFaceBlurEnabled") ?: true,
-            liveRenderMode = root.enumValue("liveRenderMode", BlurRenderMode.MEDIATOR_CONTOUR)
+            liveRenderMode = root.enumValue("liveRenderMode", BlurRenderMode.MEDIATOR_CONTOUR),
+            showSmartLockChrome = root.booleanValue("showSmartLockChrome") ?: true
         )
     }
 

@@ -120,7 +120,8 @@ private data class LiveMaskState(
     val groups: List<GroupedBlurRegion> = emptyList(),
     val colorsByGroupId: Map<String, Int> = emptyMap(),
     val renderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR,
-    val blurEnabled: Boolean = true
+    val blurEnabled: Boolean = true,
+    val showSmartLockChrome: Boolean = true
 )
 
 /**
@@ -200,7 +201,7 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
                 }
                 val featherPx = (min(boxRect.width(), boxRect.height()) * 0.15f).coerceIn(6f, 38f)
                 val corner = (min(boxRect.width(), boxRect.height()) * 0.20f).coerceIn(12f, 44f)
-                boxPaint.color = Color.argb(226, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                boxPaint.color = Color.argb(242, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
                 runCatching { boxPaint.maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL) }
                 if (abs(tilt) >= 1.5f && !group.isMergedGroup) {
                     canvas.save()
@@ -210,7 +211,9 @@ private class LiveBlurOverlayView(context: Context) : View(context) {
                 } else {
                     canvas.drawRoundRect(boxRect, corner, corner, boxPaint)
                 }
-                BlurRenderer.drawSmartLockChrome(canvas, boxRect, if (group.isMergedGroup) 0f else tilt)
+                if (snap.showSmartLockChrome) {
+                    BlurRenderer.drawSmartLockChrome(canvas, boxRect, if (group.isMergedGroup) 0f else tilt)
+                }
             } else {
                 val oval = BlurRenderer.computeForeheadToChinOvalRect(rectPx, vw, vh, group.excludeBeard)
                 val yaw = group.yawAngleDeg.coerceIn(-60f, 60f)
@@ -679,7 +682,8 @@ fun LiveStreamBlurScreen(
                     LiveMaskState(
                         groups = finalGroups,
                         colorsByGroupId = finalColors,
-                        renderMode = renderMode
+                        renderMode = renderMode,
+                        showSmartLockChrome = settings.showSmartLockChrome
                     )
                 } finally {
                     if (!frameBmp.isRecycled) frameBmp.recycle()

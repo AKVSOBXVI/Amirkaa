@@ -165,6 +165,16 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setShowSmartLockChrome(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateShowSmartLockChrome(enabled)
+            val cur = _studioState.value
+            if (cur.originalBitmap != null && cur.smartLockedTrackId != null) {
+                rerenderStudioMasks(lockedId = cur.smartLockedTrackId, activeSettings = settings.value.copy(showSmartLockChrome = enabled))
+            }
+        }
+    }
+
     fun setAudioSensitivity(sensitivity: AudioSensitivity) {
         viewModelScope.launch { settingsRepository.updateAudioSensitivity(sensitivity) }
     }
@@ -340,7 +350,8 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 style = activeSettings.blurStyle,
                 intensity = if (masks.any { it.isOverrideLingerieBody }) 1.0f else activeSettings.blurIntensity,
                 grayscale = activeSettings.grayscaleBlur,
-                renderMode = BlurRenderMode.MEDIATOR_CONTOUR
+                renderMode = BlurRenderMode.MEDIATOR_CONTOUR,
+                showSmartLockChrome = activeSettings.showSmartLockChrome
             )
         } else {
             original.copy(Bitmap.Config.ARGB_8888, false)

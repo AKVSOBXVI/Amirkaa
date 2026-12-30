@@ -51,8 +51,8 @@ struct MediaStudioTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("الوسيط (مربع ضبابي قوي + قفل ذكي)") {
-                    Text("مربع/مستطيل بتمويه Gaussian أقوى وتغطية أوضح للتفاصيل مع شارة «قفل ذكي» وزوايا التتبع الخضراء، وتبديل صامت (Double Buffering) دون تقطيع.")
+                Section("الوسيط (@media_face_mask — قص الصور وتصدير الفيديو)") {
+                    Text("قناع بيضاوي ناعم متدرج الحواف يغطي ملامح الوجه فقط ويتكيّف مع لون البشرة والإضاءة، مع إبقاء الشعر والقبعة واللحية والملابس واضحة خارج القناع.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Picker("اختيار الأشخاص", selection: $store.settings.personFilter) {
@@ -61,7 +61,7 @@ struct MediaStudioTabView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    Text("قفل مباشر على الوجه (بدون حركة عشوائية) + تمويه فوري عند أول ظهور + قاعدة العكس الصريح (تقييم ملامح الرجل أولاً).")
+                    Text("موحّد في قص الصور والكاميرا/الفيديو (Single-Pass) بتتبع مباشر مستمر بدون حركة عشوائية وتبديل صامت (Double Buffering).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -77,7 +77,9 @@ struct ShieldModeTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("الدرع (قناع عضوي داكن + جسم كامل)") {
+                Section("الدرع (@shield_blur_overlay — تمويه كثيف بحواف ناعمة)") {
+                    Toggle("إظهار الخطوط والزوايا الخضراء وشارة «قفل ذكي»", isOn: $store.settings.showSmartLockChrome)
+                        .accessibilityIdentifier("shield_smart_lock_chrome_toggle")
                     Toggle("تفعيل القفل الذكي المستمر (Hold-Lock)", isOn: $store.settings.smartLockEnabled)
                     Toggle("تمويه بقية الأشخاص أثناء القفل", isOn: $store.settings.smartLockBlurOthers)
                     Picker("نطاق التغطية", selection: $store.settings.blurTarget) {
@@ -85,7 +87,7 @@ struct ShieldModeTabView: View {
                             Text(target.displayNameAr).tag(target)
                         }
                     }
-                    Text("قناع عضوي داكن بتدرج ناعم ولون بشرة أغمق (tintStrength أعلى) لتغطية واضحة على الوجه، مع دعم التغطية الكاملة للجسم. يُثبّت في مكانه بصمت عبر Grace Window (2100ms) دون انجراف أو وميض.")
+                    Text("مربع/مستطيل ضبابي كثيف جداً بحواف ناعمة يغطي ملامح الشخص بالكامل دون إظهار التفاصيل الواضحة. يتبع الوجه مباشرة بدون حركة عشوائية مع دورة تدقيق 1800ms.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
