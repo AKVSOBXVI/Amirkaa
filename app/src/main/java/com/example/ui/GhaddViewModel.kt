@@ -371,13 +371,14 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
             otherGroups
         }
         return if (allGroups.isNotEmpty()) {
+            // Media Studio («الوسائط») ALWAYS uses the warm brownish-gray feathered oval mask (never Shield box).
             BlurRenderer.renderGroupedMasks(
                 source = original,
                 groups = allGroups,
                 style = activeSettings.blurStyle,
                 intensity = if (masks.any { it.isOverrideLingerieBody }) 1.0f else activeSettings.blurIntensity,
                 grayscale = activeSettings.grayscaleBlur,
-                renderMode = activeSettings.defaultRenderMode,
+                renderMode = BlurRenderMode.MEDIATOR_CONTOUR,
                 showSmartLockChrome = activeSettings.showSmartLockChrome
             )
         } else {
@@ -538,6 +539,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         val coordinators = HashMap<String, com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator>()
         val auditCadence = com.example.shared.ScreenReadAuditCadenceController()
         var cachedGroups: List<GroupedBlurRegion> = emptyList()
+        val idMatcher = com.aistudio.ghaddalbasar.khfpzm.ai.MultiFaceTrackMatcher(expireAfterMs = 110L)
         var lastPoseRefreshMs = 0L
         val poseRefreshIntervalMs = when (activeSettings.powerProfile) {
             PowerProfile.MAX_SPEED -> 180L
@@ -566,16 +568,42 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 val rawGroups = MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
-                val seenIds = HashSet<String>(rawGroups.size)
-                val outGroups = ArrayList<GroupedBlurRegion>(rawGroups.size)
-                for (g in rawGroups) {
-                    seenIds.add(g.groupId)
-                    val coord = coordinators.getOrPut(g.groupId) {
+                val matched = idMatcher.update(rawGroups.map { it.bounds }, tMs)
+                val seenIds = HashSet<String>(matched.size)
+                val outGroups = ArrayList<GroupedBlurRegion>(matched.size)
+                for (m in matched) {
+                    if (m.isHeldStationary) {
+                        // Hold exact last reliable bounds stationary (zero guessing) until expiry.
+                        val held = coordinators[m.trackId]?.step(m.trackId, null, tMs)
+                        if (held != null) {
+                            outGroups.add(
+                                GroupedBlurRegion(
+                                    groupId = m.trackId,
+                                    memberIds = listOf(m.trackId),
+                                    bounds = held.unifiedBounds,
+                                    contour = held.contour,
+                                    isOverrideLingerieBody = held.isOverrideLingerieBody,
+                                    velocityX = 0f,
+                                    velocityY = 0f,
+                                    rollAngleDeg = held.rollAngleDeg,
+                                    yawAngleDeg = held.yawAngleDeg
+                                )
+                            )
+                            seenIds.add(m.trackId)
+                        }
+                        continue
+                    }
+                    val g = rawGroups.minByOrNull {
+                        kotlin.math.abs(it.bounds.centerX() - m.bounds.centerX()) +
+                            kotlin.math.abs(it.bounds.centerY() - m.bounds.centerY())
+                    } ?: continue
+                    seenIds.add(m.trackId)
+                    val coord = coordinators.getOrPut(m.trackId) {
                         com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator(holdTimeoutMs = 110L)
                     }
                     val stepped = coord.step(
-                        trackId = g.groupId,
-                        detectedBounds = g.bounds,
+                        trackId = m.trackId,
+                        detectedBounds = m.bounds,
                         nowMs = tMs,
                         isOverrideLingerieBody = g.isOverrideLingerieBody,
                         rollAngleDeg = g.rollAngleDeg,
@@ -585,6 +613,8 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     outGroups.add(
                         if (stepped != null) {
                             g.copy(
+                                groupId = m.trackId,
+                                memberIds = listOf(m.trackId),
                                 bounds = stepped.unifiedBounds,
                                 contour = stepped.contour,
                                 velocityX = stepped.velocityX,
@@ -595,30 +625,13 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                                 yawAngleDeg = stepped.yawAngleDeg
                             )
                         } else {
-                            g
+                            g.copy(groupId = m.trackId, memberIds = listOf(m.trackId))
                         }
                     )
                 }
                 coordinators.keys.toList().forEach { id ->
                     if (id !in seenIds) {
-                        val held = coordinators[id]?.step(id, null, tMs)
-                        if (held == null) {
-                            coordinators.remove(id)
-                        } else {
-                            outGroups.add(
-                                GroupedBlurRegion(
-                                    groupId = id,
-                                    memberIds = listOf(id),
-                                    bounds = held.unifiedBounds,
-                                    contour = held.contour,
-                                    isOverrideLingerieBody = held.isOverrideLingerieBody,
-                                    velocityX = held.velocityX,
-                                    velocityY = held.velocityY,
-                                    rollAngleDeg = held.rollAngleDeg,
-                                    yawAngleDeg = held.yawAngleDeg
-                                )
-                            )
-                        }
+                        coordinators.remove(id)
                     }
                 }
                 auditCadence.pruneMissingTracks(seenIds)
@@ -791,7 +804,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                         blurStyle = activeSettings.blurStyle,
                         intensity = if (latestState.hasOverride) 1.0f else activeSettings.blurIntensity,
                         grayscale = activeSettings.grayscaleBlur,
-                        renderMode = activeSettings.defaultRenderMode,
+                        renderMode = BlurRenderMode.MEDIATOR_CONTOUR,
                         showSmartLockChrome = activeSettings.showSmartLockChrome,
                         liveFrameTracker = singlePassTracker,
                         onProgress = { pct ->
@@ -867,7 +880,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                             blurStyle = activeSettings.blurStyle,
                             intensity = if (latestState.hasOverride) 1.0f else activeSettings.blurIntensity,
                             grayscale = activeSettings.grayscaleBlur,
-                            renderMode = activeSettings.defaultRenderMode,
+                            renderMode = BlurRenderMode.MEDIATOR_CONTOUR,
                             showSmartLockChrome = activeSettings.showSmartLockChrome,
                             liveFrameTracker = singlePassTracker,
                             onProgress = { pct ->

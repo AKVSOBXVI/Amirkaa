@@ -510,9 +510,10 @@ public enum GhaddBlurRenderer {
         ctx.restoreGState()
     }
 
-    /// Renders `@shield_blur_overlay`: very dense Gaussian blur over a **vertical rounded rectangle**
-    /// with a **smooth vertical neutral gradient gray veil** and **genuinely soft borderless feathered
-    /// alpha edges** that thoroughly obscure details with zero sharp corners or visible frame.
+    /// Renders `@shield_blur_overlay`: very strong **color-preserving Gaussian blur** over a
+    /// **large vertical rounded rectangle** with **genuinely soft borderless feathered alpha edges**.
+    /// Preserves the original image's exact colors and gradients (reds, oranges, grays, etc.) with
+    /// **zero fixed gray color veil**, while completely hiding internal details.
     private static func drawDenseShieldBlurOverlay(
         in ctx: CGContext,
         sourceCGImage: CGImage,
@@ -526,7 +527,7 @@ public enum GhaddBlurRenderer {
         let clampedIntensity = max(0.25, min(1.0, intensity))
         let minDim = min(rect.width, rect.height)
         let corner = max(14, min(54, minDim * 0.26))
-        let featherRadius = max(12, min(44, minDim * 0.18))
+        let featherRadius = max(12, min(46, minDim * 0.18))
 
         ctx.saveGState()
         if abs(rollDeg) >= 0.8 {
@@ -535,11 +536,10 @@ public enum GhaddBlurRenderer {
             ctx.translateBy(x: -rect.midX, y: -rect.midY)
         }
 
-        // Extra-dense Gaussian blur scaled directly by user's Blur Intensity slider (0.25...1.0).
-        let radius = Double(max(24, min(120, minDim * (0.24 + CGFloat(clampedIntensity) * 0.54))))
+        // Very strong true Gaussian blur preserving 100% of original reds, oranges, grays, and gradients.
+        let radius = Double(max(28, min(135, minDim * (0.28 + CGFloat(clampedIntensity) * 0.58))))
         let cropRect = rect.intersection(CGRect(origin: .zero, size: imageSize)).integral
         var drewBlurredImage = false
-        var cachedSoftMaskCG: CGImage? = nil
         if cropRect.width >= 4, cropRect.height >= 4,
            let cropped = sourceCGImage.cropping(to: cropRect) {
             let inputCI = CIImage(cgImage: cropped).clampedToExtent()
@@ -550,7 +550,7 @@ public enum GhaddBlurRenderer {
                     let extent = CGRect(origin: .zero, size: cropRect.size)
                     let innerRect = extent.insetBy(dx: min(extent.width * 0.12, featherRadius * 0.55),
                                                    dy: min(extent.height * 0.12, featherRadius * 0.55))
-                    // Build a genuinely soft-feathered alpha mask using CIBlendWithMask + blurred vertical rounded rectangle.
+                    // Build genuinely soft-feathered alpha mask using CIBlendWithMask + blurred vertical rounded rectangle.
                     let maskPath = CGPath(roundedRect: innerRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
                     if let maskCtx = CGContext(
                         data: nil,
@@ -577,9 +577,8 @@ public enum GhaddBlurRenderer {
                                 blend.setValue(softMask, forKey: kCIInputMaskImageKey)
                                 if let featheredOut = blend.outputImage,
                                    let finalCG = ciContext.createCGImage(featheredOut, from: extent) {
-                                    // Draw into exact cropRect (prevents stretching when box meets image edge).
+                                    // Draw pure color-preserving Gaussian blur directly into cropRect (zero gray veil!).
                                     ctx.draw(finalCG, in: cropRect)
-                                    cachedSoftMaskCG = ciContext.createCGImage(softMask, from: extent)
                                     drewBlurredImage = true
                                 }
                             }
@@ -589,46 +588,25 @@ public enum GhaddBlurRenderer {
             }
         }
 
-        // Smooth neutral vertical gradient gray (lighter silver-gray top -> balanced mid -> deeper slate-gray bottom).
-        let sample = sampleAdaptiveSkinTone(from: sourceCGImage, faceRectTopLeft: rect)
-        let sceneLuma = max(0.46, min(0.76, 0.299 * sample.r + 0.587 * sample.g + 0.114 * sample.b))
-        let midGray = 0.65 * 0.72 + sceneLuma * 0.28
-        let topGray = min(0.86, midGray + 0.086)
-        let botGray = max(0.36, midGray - 0.102)
-        let midAlpha = drewBlurredImage ? CGFloat(0.68 + Double(clampedIntensity) * 0.16) : 0.92
-        let topAlpha = max(0.56, midAlpha - 0.05)
-        let botAlpha = min(0.95, midAlpha + 0.05)
-
-        let grayColors = [
-            CGColor(red: topGray - 0.008, green: topGray, blue: topGray + 0.012, alpha: topAlpha),
-            CGColor(red: midGray - 0.008, green: midGray, blue: midGray + 0.012, alpha: midAlpha),
-            CGColor(red: botGray - 0.008, green: botGray, blue: botGray + 0.016, alpha: botAlpha)
-        ] as CFArray
-        let grayStops: [CGFloat] = [0.0, 0.50, 1.0]
-        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: grayColors, locations: grayStops) {
-            ctx.saveGState()
-            if let softMaskCG = cachedSoftMaskCG, cropRect.width >= 4, cropRect.height >= 4 {
-                ctx.clip(to: cropRect, mask: softMaskCG)
-                ctx.drawLinearGradient(
-                    grad,
-                    start: CGPoint(x: cropRect.midX, y: cropRect.minY),
-                    end: CGPoint(x: cropRect.midX, y: cropRect.maxY),
-                    options: []
-                )
-            } else {
-                let inset = featherRadius * 0.35
-                let fallbackRect = rect.insetBy(dx: inset, dy: inset)
-                let path = CGPath(roundedRect: fallbackRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
-                ctx.addPath(path)
-                ctx.clip()
-                ctx.drawLinearGradient(
-                    grad,
-                    start: CGPoint(x: fallbackRect.midX, y: fallbackRect.minY),
-                    end: CGPoint(x: fallbackRect.midX, y: fallbackRect.maxY),
-                    options: []
-                )
-            }
-            ctx.restoreGState()
+        // Only if CoreImage fails, fall back gracefully to scene-sampled adaptive color (never hard flat gray).
+        if !drewBlurredImage {
+            let sample = sampleAdaptiveSkinTone(from: sourceCGImage, faceRectTopLeft: rect)
+            let inset = featherRadius * 0.35
+            let path = CGPath(
+                roundedRect: rect.insetBy(dx: inset, dy: inset),
+                cornerWidth: corner,
+                cornerHeight: corner,
+                transform: nil
+            )
+            ctx.setFillColor(red: sample.r, green: sample.g, blue: sample.b, alpha: 0.90)
+            ctx.setShadow(
+                offset: .zero,
+                blur: featherRadius * 1.15,
+                color: CGColor(red: sample.r, green: sample.g, blue: sample.b, alpha: 0.80)
+            )
+            ctx.addPath(path)
+            ctx.fillPath()
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
         }
 
         if showSmartLockChrome {

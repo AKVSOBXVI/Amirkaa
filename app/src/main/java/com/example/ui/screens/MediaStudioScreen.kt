@@ -349,7 +349,9 @@ fun MediaStudioPanel(
                         videoUri = activeVideoUri,
                         timeline = state.videoTimeline,
                         isAnalyzing = state.isAnalyzingVideo,
-                        settings = settings,
+                        settings = settings.copy(
+                            defaultRenderMode = com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.MEDIATOR_CONTOUR
+                        ),
                         modifier = Modifier.fillMaxSize()
                     )
                 } else if (activeBitmap != null) {

@@ -57,15 +57,16 @@ class ShieldVerticalGradientTest {
     }
 
     @Test
-    fun `shield mode renders vertical gradient gray, obscures details, and keeps media oval unchanged`() {
+    fun `shield mode preserves original red orange gray gradients with strong gaussian blur and keeps media oval unchanged`() {
         val src = Bitmap.createBitmap(320, 420, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(src)
-        canvas.drawColor(Color.rgb(36, 40, 46))
-        // Synthetic face skin region with sharp high-contrast eye/mouth bars inside.
-        canvas.drawRect(100f, 110f, 220f, 290f, Paint().apply { color = Color.rgb(218, 184, 154) })
+        canvas.drawColor(Color.rgb(92, 96, 102)) // neutral gray background
+        // Rich red upper region & warm orange lower region + sharp dark eye/mouth details inside.
+        canvas.drawRect(80f, 70f, 240f, 195f, Paint().apply { color = Color.rgb(220, 62, 48) }) // red
+        canvas.drawRect(80f, 195f, 240f, 320f, Paint().apply { color = Color.rgb(240, 148, 52) }) // orange
         canvas.drawRect(120f, 150f, 150f, 168f, Paint().apply { color = Color.rgb(18, 18, 20) }) // left eye
         canvas.drawRect(170f, 150f, 200f, 168f, Paint().apply { color = Color.rgb(18, 18, 20) }) // right eye
-        canvas.drawRect(130f, 232f, 190f, 250f, Paint().apply { color = Color.rgb(92, 28, 32) }) // mouth
+        canvas.drawRect(130f, 232f, 190f, 250f, Paint().apply { color = Color.rgb(20, 14, 16) }) // mouth
 
         val group = GroupedBlurRegion(
             groupId = "shield_1",
@@ -91,13 +92,13 @@ class ShieldVerticalGradientTest {
             showSmartLockChrome = false
         )
 
-        // 1) Patch gradient gray: top interior must be lighter gray than bottom interior.
+        // 1) Color-preserving Gaussian blur patch: top preserves strong red tint; bottom preserves warmer orange tint.
         val patch = BlurRenderer.createNaturalFeatheredBoxBitmap(
             source = src,
             left = 80,
-            top = 60,
+            top = 70,
             safeW = 160,
-            safeH = 260,
+            safeH = 250,
             intensity = 0.90f,
             grayscale = false,
             rollAngleDeg = 0f,
@@ -106,15 +107,22 @@ class ShieldVerticalGradientTest {
         assertNotNull(patch)
         val p = patch!!
         assertEquals("Outer corner of vertical Shield patch must fade to transparent", 0, Color.alpha(p.getPixel(0, 0)))
-        val topLuma = luma(p.getPixel(p.width / 2, (p.height * 0.22f).toInt()))
-        val botLuma = luma(p.getPixel(p.width / 2, (p.height * 0.78f).toInt()))
-        assertTrue("Shield gradient gray must fade from lighter top ($topLuma) to deeper bottom ($botLuma)", topLuma > botLuma + 10f)
+        val topPx = p.getPixel(p.width / 2, (p.height * 0.25f).toInt())
+        val botPx = p.getPixel(p.width / 2, (p.height * 0.78f).toInt())
+        assertTrue(
+            "Top of Shield blur must preserve strong original red/warm tone (not flat gray): r=${Color.red(topPx)}, b=${Color.blue(topPx)}",
+            Color.red(topPx) > Color.blue(topPx) + 40
+        )
+        assertTrue(
+            "Bottom of Shield blur must preserve more orange green channel than red-heavy top: topG=${Color.green(topPx)}, botG=${Color.green(botPx)}",
+            Color.green(botPx) > Color.green(topPx) + 12
+        )
 
-        // 2) Strong homogeneous detail suppression over eye/skin contrast.
+        // 2) Strong homogeneous detail suppression over sharp eye/red contrast.
         val rawContrast = abs(luma(src.getPixel(135, 159)) - luma(src.getPixel(160, 159)))
         val blurredContrast = abs(luma(shieldBmp.getPixel(135, 159)) - luma(shieldBmp.getPixel(160, 159)))
-        assertTrue("Raw eye contrast must be high for test validity ($rawContrast)", rawContrast > 120f)
-        assertTrue("Shield blur must strongly suppress internal facial details ($blurredContrast)", blurredContrast < 22f)
+        assertTrue("Raw eye contrast must be high for test validity ($rawContrast)", rawContrast > 60f)
+        assertTrue("Shield Gaussian blur must strongly suppress internal facial details ($blurredContrast)", blurredContrast < 20f)
 
         // 3) No border/frame chrome when showSmartLockChrome = false.
         var greenBorderPixels = 0
@@ -128,10 +136,11 @@ class ShieldVerticalGradientTest {
         }
         assertEquals("Borderless Shield blur must have zero green frame pixels when toggle is off", 0, greenBorderPixels)
 
-        // 4) Media Mode oval remains completely untouched (uniform warm oval core).
+        // 4) Media Mode oval remains completely untouched (uniform warm brownish-gray oval core, excluding background & hair).
         val mdLeft = mediaBmp.getPixel(130, 195)
         val mdRight = mediaBmp.getPixel(190, 195)
         assertEquals("Media Mode oval core must stay untouched and uniform", mdLeft, mdRight)
+        assertEquals("Media Mode must keep background untouched", src.getPixel(10, 10), mediaBmp.getPixel(10, 10))
 
         p.recycle()
         shieldBmp.recycle()
@@ -140,26 +149,28 @@ class ShieldVerticalGradientTest {
     }
 
     @Test
-    fun `live soft feathered shield overlay draws vertical gradient gray without border`() {
+    fun `live soft feathered shield overlay preserves sampled hue without border`() {
         val bmp = Bitmap.createBitmap(260, 340, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.rgb(20, 22, 26))
 
         val box = RectF(60f, 50f, 200f, 270f)
-        val baseGray = BlurRenderer.computeShieldSilverGrayColor(null, 0, 0, 0, 0)
+        val warmOrangeHue = Color.rgb(218, 122, 68)
         BlurRenderer.drawSoftFeatheredShieldOverlay(
             canvas = canvas,
             boxRect = box,
             rollAngleDeg = 0f,
-            rgbColor = baseGray,
+            rgbColor = warmOrangeHue,
             intensity = 0.90f,
             showSmartLockChrome = false,
             isMergedGroup = false
         )
 
-        val topPx = bmp.getPixel(130, 90)
-        val botPx = bmp.getPixel(130, 230)
-        assertTrue("Live Shield overlay top (${luma(topPx)}) must be lighter than bottom (${luma(botPx)})", luma(topPx) > luma(botPx) + 12f)
+        val midPx = bmp.getPixel(130, 160)
+        assertTrue(
+            "Live Shield overlay must preserve sampled warm hue (not flat gray): r=${Color.red(midPx)}, b=${Color.blue(midPx)}",
+            Color.red(midPx) > Color.blue(midPx) + 50
+        )
         assertTrue("Corners well outside rounded Shield box must remain background", abs(luma(bmp.getPixel(5, 5)) - luma(Color.rgb(20, 22, 26))) < 2f)
 
         bmp.recycle()

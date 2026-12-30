@@ -161,21 +161,17 @@ fun interpolateVideoMasks(
                 t
             )
         } else {
-            // Brief linear velocity prediction before disappearing when absent from the next keyframe.
-            val dtSec = ((positionMs - prev.timestampMs).coerceIn(0L, 220L)) / 1000f
-            val dx = (pg.velocityX * dtSec).coerceIn(-0.08f, 0.08f)
-            val dy = (pg.velocityY * dtSec).coerceIn(-0.08f, 0.08f)
-            val rect = RectF(
-                (pg.bounds.left + dx).coerceIn(0f, 1f),
-                (pg.bounds.top + dy).coerceIn(0f, 1f),
-                (pg.bounds.right + dx).coerceIn(0f, 1f),
-                (pg.bounds.bottom + dy).coerceIn(0f, 1f)
-            )
-            if (rect.right > rect.left && rect.bottom > rect.top && t < 0.65f) {
+            // Temporary miss: pin mask strictly stationary at its last reliable bounds (ZERO speculative drift/guessing)
+            // then remove cleanly once the brief hold window elapses.
+            if (t < 0.35f) {
                 outGroups.add(
                     pg.copy(
-                        bounds = rect,
-                        contour = SingleLayerBlurCoordinator.transformContour(pg.contour, pg.bounds, rect)
+                        bounds = RectF(pg.bounds),
+                        contour = pg.contour,
+                        velocityX = 0f,
+                        velocityY = 0f,
+                        velocityW = 0f,
+                        velocityH = 0f
                     )
                 )
                 outColors[pg.groupId] = color
@@ -337,6 +333,7 @@ fun VideoMaskPreviewPlayer(
 
     val detectorEngine = remember(videoUri) { com.example.ai.PersonDetectorEngine(context.applicationContext) }
     val opticalFlow = remember(videoUri) { com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker() }
+    val idMatcher = remember(videoUri) { com.aistudio.ghaddalbasar.khfpzm.ai.MultiFaceTrackMatcher(expireAfterMs = 110L) }
     val coordinators = remember(videoUri) { HashMap<String, SingleLayerBlurCoordinator>() }
     val auditCadence = remember(videoUri) { com.example.shared.ScreenReadAuditCadenceController() }
 
@@ -350,6 +347,7 @@ fun VideoMaskPreviewPlayer(
             mediaPlayerState = null
             detectorEngine.close()
             opticalFlow.reset()
+            idMatcher.reset()
             coordinators.clear()
             auditCadence.reset()
         }
@@ -422,25 +420,53 @@ fun VideoMaskPreviewPlayer(
                         )
                         lastPoseRefreshMs = nowMs
                         val rawGroups = com.aistudio.ghaddalbasar.khfpzm.ai.MultiPersonMaskGrouper.groupFocusedMasks(result.masks)
-                        val seenIds = HashSet<String>(rawGroups.size)
-                        val outGroups = ArrayList<GroupedBlurRegion>(rawGroups.size)
-                        val outColors = HashMap<String, Int>(rawGroups.size)
+                        val matchedTracks = idMatcher.update(rawGroups.map { it.bounds }, nowMs)
+                        val seenIds = HashSet<String>(matchedTracks.size)
+                        val outGroups = ArrayList<GroupedBlurRegion>(matchedTracks.size)
+                        val outColors = HashMap<String, Int>(matchedTracks.size)
                         val bw = frameBmp.width.toFloat()
                         val bh = frameBmp.height.toFloat()
-                        for (g in rawGroups) {
-                            seenIds.add(g.groupId)
-                            val coord = coordinators.getOrPut(g.groupId) { SingleLayerBlurCoordinator(holdTimeoutMs = 110L) }
+                        for (m in matchedTracks) {
+                            if (m.isHeldStationary) {
+                                val held = coordinators[m.trackId]?.step(m.trackId, null, nowMs)
+                                if (held != null) {
+                                    seenIds.add(m.trackId)
+                                    outGroups.add(
+                                        GroupedBlurRegion(
+                                            groupId = m.trackId,
+                                            memberIds = listOf(m.trackId),
+                                            bounds = held.unifiedBounds,
+                                            contour = held.contour,
+                                            isOverrideLingerieBody = held.isOverrideLingerieBody,
+                                            velocityX = 0f,
+                                            velocityY = 0f,
+                                            rollAngleDeg = held.rollAngleDeg,
+                                            yawAngleDeg = held.yawAngleDeg
+                                        )
+                                    )
+                                    cachedColors[m.trackId]?.let { outColors[m.trackId] = it }
+                                }
+                                continue
+                            }
+                            val g = rawGroups.minByOrNull {
+                                abs(it.bounds.centerX() - m.bounds.centerX()) +
+                                    abs(it.bounds.centerY() - m.bounds.centerY())
+                            } ?: continue
+                            seenIds.add(m.trackId)
+                            val coord = coordinators.getOrPut(m.trackId) { SingleLayerBlurCoordinator(holdTimeoutMs = 110L) }
                             val stepped = coord.step(
-                                trackId = g.groupId,
-                                detectedBounds = g.bounds,
+                                trackId = m.trackId,
+                                detectedBounds = m.bounds,
                                 nowMs = nowMs,
                                 isOverrideLingerieBody = g.isOverrideLingerieBody,
                                 rollAngleDeg = g.rollAngleDeg,
                                 yawAngleDeg = g.yawAngleDeg,
                                 contour = g.contour
                             )
-                            val b = stepped?.unifiedBounds ?: g.bounds
+                            val b = stepped?.unifiedBounds ?: m.bounds
                             val smoothed = g.copy(
+                                groupId = m.trackId,
+                                memberIds = listOf(m.trackId),
                                 bounds = b,
                                 contour = stepped?.contour ?: g.contour,
                                 velocityX = stepped?.velocityX ?: 0f,
@@ -453,14 +479,14 @@ fun VideoMaskPreviewPlayer(
                             val gt = (b.top * bh).toInt().coerceIn(0, frameBmp.height - 1)
                             val gr = (b.right * bw).toInt().coerceIn(gl + 1, frameBmp.width)
                             val gb = (b.bottom * bh).toInt().coerceIn(gt + 1, frameBmp.height)
-                            outColors[g.groupId] = if (
+                            outColors[m.trackId] = if (
                                 settings.defaultRenderMode == com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX ||
                                 g.isSmartLocked ||
                                 g.isMergedGroup ||
                                 g.isFullBody ||
                                 g.isOverrideLingerieBody
                             ) {
-                                BlurRenderer.computeShieldSilverGrayColor(
+                                BlurRenderer.computeUniformBrownGrayColor(
                                     source = frameBmp,
                                     left = gl,
                                     top = gt,
@@ -481,26 +507,8 @@ fun VideoMaskPreviewPlayer(
                         }
                         coordinators.keys.toList().forEach { id ->
                             if (id !in seenIds) {
-                                val held = coordinators[id]?.step(id, null, nowMs)
-                                if (held == null) {
-                                    coordinators.remove(id)
-                                    cachedColors = cachedColors - id
-                                } else {
-                                    outGroups.add(
-                                        GroupedBlurRegion(
-                                            groupId = id,
-                                            memberIds = listOf(id),
-                                            bounds = held.unifiedBounds,
-                                            contour = held.contour,
-                                            isOverrideLingerieBody = held.isOverrideLingerieBody,
-                                            velocityX = held.velocityX,
-                                            velocityY = held.velocityY,
-                                            rollAngleDeg = held.rollAngleDeg,
-                                            yawAngleDeg = held.yawAngleDeg
-                                        )
-                                    )
-                                    cachedColors[id]?.let { outColors[id] = it }
-                                }
+                                coordinators.remove(id)
+                                cachedColors = cachedColors - id
                             }
                         }
                         auditCadence.pruneMissingTracks(seenIds)
