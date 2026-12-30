@@ -61,7 +61,7 @@ data class GhaddSettingsProfile(
             settings: AppSettings,
             appVersionName: String = "",
             liveFaceBlurEnabled: Boolean = true,
-            liveRenderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR
+            liveRenderMode: BlurRenderMode = settings.defaultRenderMode
         ): GhaddSettingsProfile = GhaddSettingsProfile(
             schemaVersion = CURRENT_SCHEMA_VERSION,
             appVersionName = appVersionName,

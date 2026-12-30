@@ -231,6 +231,8 @@ fun GhaddAlBasarApp(
                         onAudioVibrateChange = viewModel::setAudioVibrate,
                         onFemaleThresholdChange = viewModel::setFemaleAuditThreshold,
                         onMaleThresholdChange = viewModel::setMaleAuditThreshold,
+                        onRenderModeChange = viewModel::setDefaultRenderMode,
+                        onShowSmartLockChromeChange = viewModel::setShowSmartLockChrome,
                         onExportProfile = viewModel::exportSettingsProfileToUri,
                         onImportProfile = viewModel::importSettingsProfileFromUri
                     )

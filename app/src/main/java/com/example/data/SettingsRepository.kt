@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
 import com.example.domain.model.AppSettings
 import com.example.domain.model.AudioActionMode
 import com.example.domain.model.AudioSensitivity
@@ -54,7 +55,9 @@ class SettingsRepository(private val context: Context) {
             femaleAuditThreshold = (prefs[KEY_FEMALE_AUDIT_THRESHOLD] ?: 0.46f).coerceIn(0.35f, 0.75f),
             maleAuditThreshold = (prefs[KEY_MALE_AUDIT_THRESHOLD] ?: 0.50f).coerceIn(0.35f, 0.75f),
             liveStreamPermittedApps = prefs[KEY_LIVE_PERMITTED_APPS] ?: emptySet(),
-            showSmartLockChrome = prefs[KEY_SHOW_SMART_LOCK_CHROME] ?: true
+            showSmartLockChrome = prefs[KEY_SHOW_SMART_LOCK_CHROME] ?: true,
+            defaultRenderMode = prefs[KEY_DEFAULT_RENDER_MODE]?.let { runCatching { BlurRenderMode.valueOf(it) }.getOrNull() }
+                ?: BlurRenderMode.MEDIATOR_CONTOUR
         )
     }
 
@@ -172,6 +175,10 @@ class SettingsRepository(private val context: Context) {
         context.ghaddSettingsDataStore.edit { it[KEY_SHOW_SMART_LOCK_CHROME] = enabled }
     }
 
+    suspend fun updateDefaultRenderMode(mode: BlurRenderMode) {
+        context.ghaddSettingsDataStore.edit { it[KEY_DEFAULT_RENDER_MODE] = mode.name }
+    }
+
     suspend fun applyImportedProfile(profile: GhaddSettingsProfile) {
         context.ghaddSettingsDataStore.edit { prefs ->
             prefs[KEY_PERSON_FILTER] = profile.personFilter.name
@@ -194,6 +201,7 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_MALE_AUDIT_THRESHOLD] = profile.maleAuditThreshold.coerceIn(0.35f, 0.75f)
             prefs[KEY_LIVE_PERMITTED_APPS] = profile.liveStreamPermittedApps
             prefs[KEY_SHOW_SMART_LOCK_CHROME] = profile.showSmartLockChrome
+            prefs[KEY_DEFAULT_RENDER_MODE] = profile.liveRenderMode.name
         }
     }
 
@@ -221,5 +229,6 @@ class SettingsRepository(private val context: Context) {
         private val KEY_MALE_AUDIT_THRESHOLD = floatPreferencesKey("male_audit_threshold")
         private val KEY_LIVE_PERMITTED_APPS = stringSetPreferencesKey("live_stream_permitted_apps")
         private val KEY_SHOW_SMART_LOCK_CHROME = booleanPreferencesKey("show_smart_lock_chrome")
+        private val KEY_DEFAULT_RENDER_MODE = stringPreferencesKey("default_render_mode")
     }
 }

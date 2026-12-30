@@ -169,8 +169,24 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepository.updateShowSmartLockChrome(enabled)
             val cur = _studioState.value
-            if (cur.originalBitmap != null && cur.smartLockedTrackId != null) {
+            if (cur.originalBitmap != null && cur.detectedMasks.isNotEmpty()) {
                 rerenderStudioMasks(lockedId = cur.smartLockedTrackId, activeSettings = settings.value.copy(showSmartLockChrome = enabled))
+            }
+        }
+    }
+
+    fun setDefaultRenderMode(mode: BlurRenderMode) {
+        viewModelScope.launch {
+            settingsRepository.updateDefaultRenderMode(mode)
+            // Switch active services in place so no tracked face mask is dropped or reset.
+            ScreenShieldService.setRenderMode(mode)
+            com.example.service.LiveStreamBlurService.setRenderMode(mode)
+            val cur = _studioState.value
+            if (cur.originalBitmap != null && cur.detectedMasks.isNotEmpty()) {
+                rerenderStudioMasks(
+                    lockedId = cur.smartLockedTrackId,
+                    activeSettings = settings.value.copy(defaultRenderMode = mode)
+                )
             }
         }
     }
@@ -225,7 +241,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                         settings = settings.value,
                         appVersionName = com.example.BuildConfig.VERSION_NAME,
                         liveFaceBlurEnabled = com.example.service.LiveStreamBlurService.faceBlurEnabledFlow.value,
-                        liveRenderMode = com.example.service.LiveStreamBlurService.renderModeFlow.value
+                        liveRenderMode = settings.value.defaultRenderMode
                     )
                     val encoded = com.example.data.SettingsBackupManager.encodeProfile(profile)
                     val stream = context.contentResolver.openOutputStream(uri)
@@ -266,6 +282,17 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
             com.example.service.LiveStreamBlurService.syncPermittedApps(profile.liveStreamPermittedApps)
             com.example.service.LiveStreamBlurService.setFaceBlurEnabled(profile.liveFaceBlurEnabled)
             com.example.service.LiveStreamBlurService.setRenderMode(profile.liveRenderMode)
+            ScreenShieldService.setRenderMode(profile.liveRenderMode)
+            val cur = _studioState.value
+            if (cur.originalBitmap != null && cur.detectedMasks.isNotEmpty()) {
+                rerenderStudioMasks(
+                    lockedId = cur.smartLockedTrackId,
+                    activeSettings = settings.value.copy(
+                        defaultRenderMode = profile.liveRenderMode,
+                        showSmartLockChrome = profile.showSmartLockChrome
+                    )
+                )
+            }
             onStatus(
                 "تم استيراد الإعدادات بنجاح (${profile.protectedPackages.size} تطبيق محمي • ${profile.liveStreamPermittedApps.size} تطبيق بث)"
             )
@@ -350,7 +377,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 style = activeSettings.blurStyle,
                 intensity = if (masks.any { it.isOverrideLingerieBody }) 1.0f else activeSettings.blurIntensity,
                 grayscale = activeSettings.grayscaleBlur,
-                renderMode = BlurRenderMode.MEDIATOR_CONTOUR,
+                renderMode = activeSettings.defaultRenderMode,
                 showSmartLockChrome = activeSettings.showSmartLockChrome
             )
         } else {

@@ -837,6 +837,17 @@ class SmartLockAndAudioGuardTest {
         assertEquals(original, decoded)
         assertTrue(com.example.data.SettingsBackupManager.decodeProfile("{not-valid-json").isFailure)
         assertTrue(com.example.data.SettingsBackupManager.decodeProfile("{\"schemaVersion\":99}").isFailure)
+
+        val settings = com.example.domain.model.AppSettings(
+            defaultRenderMode = com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX,
+            showSmartLockChrome = false
+        )
+        val fromSettings = com.example.data.GhaddSettingsProfile.fromAppSettings(settings)
+        val fromSettingsDecoded = com.example.data.SettingsBackupManager.decodeProfile(
+            com.example.data.SettingsBackupManager.encodeProfile(fromSettings)
+        ).getOrThrow()
+        assertEquals(com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.SHIELD_BOX, fromSettingsDecoded.liveRenderMode)
+        assertEquals(false, fromSettingsDecoded.showSmartLockChrome)
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.example.domain.model
 
 import android.graphics.PointF
 import android.graphics.RectF
+import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
 import kotlin.math.abs
 
 enum class PersonFilter(val displayNameAr: String) {
@@ -136,7 +137,8 @@ data class AppSettings(
     val femaleAuditThreshold: Float = 0.46f,
     val maleAuditThreshold: Float = 0.50f,
     val liveStreamPermittedApps: Set<String> = emptySet(),
-    val showSmartLockChrome: Boolean = true
+    val showSmartLockChrome: Boolean = true,
+    val defaultRenderMode: BlurRenderMode = BlurRenderMode.MEDIATOR_CONTOUR
 )
 
 data class ClonedAppTemplate(

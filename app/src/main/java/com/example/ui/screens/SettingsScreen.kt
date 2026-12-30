@@ -49,10 +49,12 @@ import com.example.domain.model.AudioActionMode
 import com.example.domain.model.AudioSensitivity
 import com.example.domain.model.BlurStyle
 import com.example.domain.model.BlurTarget
+import com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode
 import com.example.domain.model.PersonFilter
 import com.example.ui.components.AudioGuardCard
 import com.example.ui.components.ChipWrapRow
 import com.example.ui.components.EmeraldChoiceChip
+import com.example.ui.components.GhaddSegmentedTabs
 import com.example.ui.components.GhaddScreenHeader
 import com.example.ui.components.ltrToken
 import kotlin.math.roundToInt
@@ -72,6 +74,8 @@ fun SettingsScreen(
     onAudioVibrateChange: (Boolean) -> Unit = {},
     onFemaleThresholdChange: (Float) -> Unit = {},
     onMaleThresholdChange: (Float) -> Unit = {},
+    onRenderModeChange: (BlurRenderMode) -> Unit = {},
+    onShowSmartLockChromeChange: (Boolean) -> Unit = {},
     onExportProfile: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
     onImportProfile: (Uri, (String) -> Unit) -> Unit = { _, _ -> }
 ) {
@@ -102,6 +106,57 @@ fun SettingsScreen(
             title = "الإعدادات والتوافق",
             subtitle = "تحكم كامل في الفلاتر والحفظ المحلي"
         )
+
+        SettingCard(title = "نمط التمويه (الوسيط / الدرع)") {
+            GhaddSegmentedTabs(
+                labels = listOf("الوسيط (قناع البشرة)", "الدرع (ضبابية كثيفة)"),
+                selectedIndex = if (settings.defaultRenderMode == BlurRenderMode.MEDIATOR_CONTOUR) 0 else 1,
+                onSelect = { idx ->
+                    onRenderModeChange(
+                        if (idx == 0) BlurRenderMode.MEDIATOR_CONTOUR else BlurRenderMode.SHIELD_BOX
+                    )
+                },
+                testTagPrefix = "settings_render_mode_tab"
+            )
+            Text(
+                text = if (settings.defaultRenderMode == BlurRenderMode.MEDIATOR_CONTOUR) {
+                    "الوسيط (مرجع الصورتين الأوليين): قناع بيضاوي عضوي ناعم يتكيّف مع لون البشرة والإضاءة المنخفضة والساطعة، ويبقي الشعر والقبعة واللحية والملابس واضحة."
+                } else {
+                    "الدرع (مرجع الصورة الثالثة): ضبابية كاملة كثيفة جداً بحواف متدرجة ناعمة تحافظ على التدرج اللوني العام مع خيار إظهار أو إخفاء القفل الذكي."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "إظهار الخطوط والزوايا الخضراء وشارة «قفل ذكي»",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Switch(
+                    checked = settings.showSmartLockChrome,
+                    onCheckedChange = onShowSmartLockChromeChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        uncheckedTrackColor = MaterialTheme.colorScheme.surface,
+                        uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier.testTag("settings_smart_lock_chrome_toggle")
+                )
+            }
+            Text(
+                text = "يُحفظ الاختيار محلياً ويُصدّر/يُستورد ضمن ملف JSON، ويُطبّق التبديل فوراً دون إعادة ضبط القناع النشط.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         SettingCard(title = stringResource(R.string.person_filter_title)) {
             ChipWrapRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {

@@ -14,12 +14,37 @@ struct GhaddAlBasarIOSApp: App {
     }
 }
 
+/// Persists `AppSettings` locally in `UserDefaults` so switching blur modes (`الوسيط` / `الدرع`)
+/// and toggling Smart Lock chrome survive app restarts without resetting any active masks.
 @MainActor
 public final class GhaddSettingsStore: ObservableObject {
-    @Published public var settings = AppSettings()
+    private static let defaultsKey = "ghadd_al_basar_ios_settings_v1"
+
+    @Published public var settings: AppSettings {
+        didSet { saveSettings() }
+    }
     @Published public var statusMessage: String?
 
-    public init() {}
+    /// Shared processors whose render modes update **in place** without clearing tracked masks.
+    public let videoProcessor = SinglePassVideoProcessor()
+    public let imageProcessor = MediaImageProcessor()
+
+    public init() {
+        if let raw = UserDefaults.standard.data(forKey: Self.defaultsKey),
+           let decoded = try? JSONDecoder().decode(AppSettings.self, from: raw) {
+            self.settings = decoded
+        } else {
+            self.settings = AppSettings()
+        }
+        videoProcessor.setRenderModeInPlace(self.settings.liveRenderMode)
+    }
+
+    public func selectBlurRenderMode(_ mode: BlurRenderMode) {
+        guard settings.liveRenderMode != mode else { return }
+        settings.liveRenderMode = mode
+        // Update active pipeline in place so no tracked face mask is dropped or reset mid-switch.
+        videoProcessor.setRenderModeInPlace(mode)
+    }
 
     public func toggleLiveApp(id: String, enabled: Bool) {
         if enabled {
@@ -27,6 +52,13 @@ public final class GhaddSettingsStore: ObservableObject {
         } else {
             settings.liveStreamPermittedApps.remove(id)
         }
+    }
+
+    private func saveSettings() {
+        if let encoded = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(encoded, forKey: Self.defaultsKey)
+        }
+        videoProcessor.setRenderModeInPlace(settings.liveRenderMode)
     }
 }
 
@@ -51,8 +83,8 @@ struct MediaStudioTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("الوسيط (@media_face_mask — قص الصور وتصدير الفيديو)") {
-                    Text("قناع بيضاوي ناعم متدرج الحواف يغطي ملامح الوجه فقط ويتكيّف مع لون البشرة والإضاءة، مع إبقاء الشعر والقبعة واللحية والملابس واضحة خارج القناع.")
+                Section("الوسيط (@media_face_mask — مرجع الإضاءة المنخفضة والساطعة)") {
+                    Text("قناع بيضاوي ناعم متدرج الحواف (Feathered Oval Mask) يغطي ملامح الوجه فقط ويتكيّف تلقائياً مع لون البشرة والإضاءة المحيطة (المنخفضة والساطعة)، مع إبقاء الشعر والقبعة/الطاقية واللحية والملابس واضحة خارج القناع دون حواف مربعة حادة.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Picker("اختيار الأشخاص", selection: $store.settings.personFilter) {
@@ -61,7 +93,7 @@ struct MediaStudioTabView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    Text("موحّد في قص الصور والكاميرا/الفيديو (Single-Pass) بتتبع مباشر مستمر بدون حركة عشوائية وتبديل صامت (Double Buffering).")
+                    Text("موحّد في مسار قص الصور (Image Crop) ومسار التصوير/تصدير الفيديو (Single-Pass) بتتبع مباشر مرتبط بدوران وحجم ومكان الوجه بدون حركة عشوائية.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -77,7 +109,7 @@ struct ShieldModeTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("الدرع (@shield_blur_overlay — تمويه كثيف بحواف ناعمة)") {
+                Section("الدرع (@shield_blur_overlay — الضبابية الكاملة الكثيفة)") {
                     Toggle("إظهار الخطوط والزوايا الخضراء وشارة «قفل ذكي»", isOn: $store.settings.showSmartLockChrome)
                         .accessibilityIdentifier("shield_smart_lock_chrome_toggle")
                     Toggle("تفعيل القفل الذكي المستمر (Hold-Lock)", isOn: $store.settings.smartLockEnabled)
@@ -87,8 +119,11 @@ struct ShieldModeTabView: View {
                             Text(target.displayNameAr).tag(target)
                         }
                     }
-                    Text("مربع/مستطيل ضبابي كثيف جداً بحواف ناعمة يغطي ملامح الشخص بالكامل دون إظهار التفاصيل الواضحة. يتبع الوجه مباشرة بدون حركة عشوائية مع دورة تدقيق 1800ms.")
+                    Text("تغطية ضبابية كثيفة جداً مستطيلة/مربعة بحواف متدرجة ناعمة تموّه ملامح الشخص بالكامل دون إظهار تفاصيل واضحة خلفها، مع الحفاظ على التدرج اللوني العام.")
                         .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("تتبع فوري عند أول ظهور (Zero-Delay First Frame) مع فصل طبقة الرسم عن التدقيق (1800ms) ومنع التقطيع عبر Hold-Lock وDouble Buffering وتطبيق قاعدة العكس الصريح للرجل.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Section("التجاوز الإجباري") {
@@ -148,7 +183,13 @@ struct LiveStreamBlurTabView: View {
                         .accessibilityIdentifier("live_top_right_blur_toggle")
                     }
 
-                    Picker("نمط العرض", selection: $store.settings.liveRenderMode) {
+                    Picker(
+                        "نمط العرض",
+                        selection: Binding(
+                            get: { store.settings.liveRenderMode },
+                            set: { store.selectBlurRenderMode($0) }
+                        )
+                    ) {
                         ForEach(BlurRenderMode.allCases) { mode in
                             Text(mode.displayNameAr).tag(mode)
                         }
@@ -181,6 +222,36 @@ struct SettingsTabView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("اختيار نمط التمويه") {
+                    Picker(
+                        "نمط التمويه",
+                        selection: Binding(
+                            get: { store.settings.liveRenderMode },
+                            set: { store.selectBlurRenderMode($0) }
+                        )
+                    ) {
+                        Text("الوسيط (قناع عضوي بلون البشرة)").tag(BlurRenderMode.mediatorContour)
+                        Text("الدرع (ضبابية كاملة كثيفة)").tag(BlurRenderMode.shieldBox)
+                    }
+                    .pickerStyle(.inline)
+                    .accessibilityIdentifier("settings_blur_render_mode_picker")
+
+                    Toggle("إظهار الخطوط والزوايا الخضراء وشارة «قفل ذكي»", isOn: $store.settings.showSmartLockChrome)
+                        .accessibilityIdentifier("settings_smart_lock_chrome_toggle")
+
+                    Text(
+                        store.settings.liveRenderMode == .mediatorContour
+                        ? "الوسيط (مرجع الصورتين الأوليين): قناع بيضاوي عضوي ناعم يتكيّف مع لون البشرة والإضاءة المنخفضة والساطعة دون المساس بالشعر أو القبعة أو اللحية أو الملابس."
+                        : "الدرع (مرجع الصورة الثالثة): ضبابية كاملة كثيفة جداً بحواف ناعمة تحافظ على التدرج اللوني العام مع خيار إظهار أو إخفاء القفل الذكي."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                    Text("يُحفظ الاختيار محلياً ويُصدّر/يُستورد ضمن ملف JSON، ويتم التبديل مباشرة دون إعادة ضبط القناع النشط.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("المدققان المستقلان للملامح") {
                     VStack(alignment: .leading) {
                         Text("عتبة مدقق المرأة: \(String(format: "%.2f", store.settings.femaleAuditThreshold))")
@@ -190,7 +261,7 @@ struct SettingsTabView: View {
                         Text("عتبة مدقق الرجل: \(String(format: "%.2f", store.settings.maleAuditThreshold))")
                         Slider(value: $store.settings.maleAuditThreshold, in: 0.35...0.75)
                     }
-                    Text("يعمل كل مدقق بوزن وعتبة مستقلة مع فحص اللحية والشوارب، وبقاء OVERRIDE_LINGERIE_BODY = 1.0f كأولوية قصوى.")
+                    Text("تُفحص ملامح الرجل أولاً (اللحية/الشارب، حدة الفك، سماكة الحاجب)، وأي وجه لا يحملها يُصنّف تلقائياً كـ «امرأة»، مع بقاء OVERRIDE_LINGERIE_BODY = 1.0f كأولوية قصوى.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -243,6 +314,7 @@ struct SettingsTabView: View {
                         let data = try Data(contentsOf: url)
                         let decoded = try SettingsBackupManager.decode(data)
                         store.settings = decoded.settings
+                        store.videoProcessor.setRenderModeInPlace(decoded.settings.liveRenderMode)
                         store.statusMessage = "تم استيراد الإعدادات بنجاح (\(decoded.settings.liveStreamPermittedApps.count) تطبيق بث)"
                     } catch {
                         store.statusMessage = "تعذر الاستيراد: \(error.localizedDescription)"

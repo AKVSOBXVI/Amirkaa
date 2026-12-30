@@ -4,8 +4,8 @@ import CoreGraphics
 /// Version metadata for the standalone iOS (Swift / SwiftUI) codebase, kept separate from Android Kotlin sources.
 public enum GhaddAppMeta {
     public static let bundleIdentifier = "com.aistudio.ghaddalbasar.khfpzm.ios"
-    public static let versionName = "1.16"
-    public static let buildNumber = 17
+    public static let versionName = "1.17"
+    public static let buildNumber = 18
     public static let overrideLingerieBodyIntensity: Float = 1.0
     public static let screenReadAuditIntervalMs: Double = 1800.0
     /// Grace window keeping the pinned track alive silently across transient detector drops (1500ms–2500ms).

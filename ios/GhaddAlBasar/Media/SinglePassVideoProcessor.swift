@@ -6,10 +6,15 @@ import Vision
 
 /// Single-pass video export engine using `AVAssetReader` + `AVAssetWriter` + `Vision`:
 /// - Reads and processes every frame **once** in forward order (zero rewind, zero snapshot freeze).
-/// - Emits an immediate provisional blur on unseen faces (`FirstFrameFastPathController`), then confirms
-///   via Stage-1 fast landmark/facial-hair check and schedules Stage-2 `1800ms` background audits.
+/// - Uses the **exact same `GhaddBlurRenderer.render(...)` pipeline** as `MediaImageProcessor` (Image Crop),
+///   supporting both locked modes:
+///   - `.mediatorContour` (`@media_face_mask`): smooth feathered organic oval adapting to skin tone + low/bright lighting.
+///   - `.shieldBox` (`@shield_blur_overlay`): very dense soft-edged Gaussian blurred box preserving overall color gradient.
+/// - Emits an immediate provisional blur on unseen faces (`FirstFrameFastPathController`), evaluates the
+///   **Inverse Male-Feature Rule** (`MaleAppearanceAuditor` first -> non-male defaults to `.female`), and
+///   schedules calm `1800ms` background audits with **Double Buffering** and stationary **Hold-Lock**.
 /// - Applies `OVERRIDE_LINGERIE_BODY = 1.0` unconditionally regardless of selected gender filter.
-/// - Preserves original audio track and monotonic `CMTime` presentation timestamps.
+/// - Switching `renderMode` updates rendering **in place** without clearing tracked masks or resetting Hold-Lock.
 public final class SinglePassVideoProcessor {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let auditCadence = ScreenReadAuditCadenceController()
@@ -18,19 +23,36 @@ public final class SinglePassVideoProcessor {
     private let doubleBuffer = DoubleBufferedTrackStore(graceWindowMs: GhaddAppMeta.trackGraceWindowMs, confirmMissAudits: 2)
     private var trackingRequests: [String: VNTrackObjectRequest] = [:]
 
+    /// Thread-safe active render mode — changing it never clears `doubleBuffer` or resets active masks.
+    private let modeLock = NSLock()
+    private var activeRenderMode: BlurRenderMode = .mediatorContour
+
     public init() {}
+
+    public func setRenderModeInPlace(_ mode: BlurRenderMode) {
+        modeLock.lock()
+        activeRenderMode = mode
+        modeLock.unlock()
+    }
+
+    private func currentRenderMode() -> BlurRenderMode {
+        modeLock.lock()
+        defer { modeLock.unlock() }
+        return activeRenderMode
+    }
 
     public func exportBlurredVideo(
         sourceURL: URL,
         outputURL: URL,
         settings: AppSettings,
-        renderMode: BlurRenderMode = .mediatorContour,
+        renderMode: BlurRenderMode? = nil,
         progressHandler: @escaping (Double) -> Void
     ) async throws {
         if FileManager.default.fileExists(atPath: outputURL.path) {
             try FileManager.default.removeItem(at: outputURL)
         }
 
+        setRenderModeInPlace(renderMode ?? settings.liveRenderMode)
         doubleBuffer.reset()
         auditCadence.reset()
         fastPath.reset()
@@ -113,12 +135,12 @@ public final class SinglePassVideoProcessor {
                 settings: settings
             )
 
-            // Render layer strictly reads the immutable front buffer (zero clear / zero blink).
+            // Render layer strictly reads the immutable front buffer (zero clear / zero blink / zero reset on mode switch).
             let regionsToRender = doubleBuffer.readFrontBuffer()
             renderMasksOntoPixelBuffer(
                 pixelBuffer,
                 regions: regionsToRender,
-                renderMode: renderMode,
+                renderMode: currentRenderMode(),
                 showSmartLockChrome: settings.showSmartLockChrome
             )
 
@@ -163,31 +185,41 @@ public final class SinglePassVideoProcessor {
             let faces = landmarksReq.results ?? []
 
             var freshRegions: [TrackedBlurRegion] = []
+            let activeMode = currentRenderMode()
             for (index, face) in faces.enumerated() {
                 let id = "face_\(index)"
                 let topLeftRect = VisionCoordinateConverter.toTopLeftNormalizedRect(face.boundingBox)
+                let contour = FaceLandmarkFeatureExtractor.extractFeatureContourTopLeft(from: face)
                 let rollDeg = Float((face.roll?.doubleValue ?? 0) * 180.0 / .pi)
                 let yawDeg = Float((face.yaw?.doubleValue ?? 0) * 180.0 / .pi)
                 let pitchDeg = Float((face.pitch?.doubleValue ?? 0) * 180.0 / .pi)
 
-                // Zero-delay first-frame evaluation across WOMEN_ONLY, MEN_ONLY, and WOMEN_AND_MEN.
+                // Stage-1 check evaluates male cues FIRST (Inverse Male-Feature Rule) + OVERRIDE_LINGERIE_BODY = 1.0.
+                let stage1 = FaceLandmarkFeatureExtractor.shouldBlurFace(face: face, settings: settings)
+                let isFirstAppearance = !activeIds.contains(id)
+
+                // Zero-Delay First Frame: emit immediate provisional blur on unseen face frame 0, then confirm cleanly.
                 let decision = fastPath.evaluate(
                     trackId: id,
                     personFilter: settings.personFilter,
                     isOverrideLingerieBody: false,
-                    stage1DecisionReady: false,
-                    stage1ShouldBlur: true
+                    stage1DecisionReady: !isFirstAppearance,
+                    stage1ShouldBlur: stage1.shouldBlur
                 )
                 guard decision != .skipConfirmedNonTarget else { continue }
 
                 let raw = TrackedBlurRegion(
                     id: id,
                     bounds: topLeftRect,
+                    contourPoints: contour,
                     rollAngleDeg: rollDeg,
                     yawAngleDeg: yawDeg,
                     pitchAngleDeg: pitchDeg,
+                    gender: stage1.gender,
+                    isOverrideLingerieBody: false,
                     isFullBody: settings.blurTarget.isFullBodyTarget,
-                    isSmartLocked: settings.smartLockEnabled,
+                    isSmartLocked: settings.smartLockEnabled && activeMode == .shieldBox,
+                    excludeBeard: stage1.excludeBeard,
                     requiredIntensity: settings.blurIntensity
                 )
                 freshRegions.append(directLock.step(incoming: raw, nowMs: nowMs))
@@ -259,7 +291,8 @@ public final class SinglePassVideoProcessor {
             in: ctx,
             size: CGSize(width: w, height: h),
             renderMode: renderMode,
-            showSmartLockChrome: showSmartLockChrome
+            showSmartLockChrome: showSmartLockChrome,
+            isTopLeftFlippedContext: true
         )
     }
 }
