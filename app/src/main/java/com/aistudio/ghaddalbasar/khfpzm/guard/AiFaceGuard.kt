@@ -221,14 +221,21 @@ class AiFaceGuard(
                 obs.normBounds.width().coerceAtLeast(1e-3f)
             val heightDelta = abs(activeRect.height() - obs.normBounds.height()) /
                 obs.normBounds.height().coerceAtLeast(1e-3f)
+            val coverageTolerance = 0.025f
+            val clipsRequiredRegion = activeRect.left > obs.normBounds.left + coverageTolerance ||
+                activeRect.top > obs.normBounds.top + coverageTolerance ||
+                activeRect.right < obs.normBounds.right - coverageTolerance ||
+                activeRect.bottom < obs.normBounds.bottom - coverageTolerance
 
-            if (widthDelta > maxScaleDeltaRatio || heightDelta > maxScaleDeltaRatio) {
+            if (widthDelta > maxScaleDeltaRatio || heightDelta > maxScaleDeltaRatio ||
+                (centerDrift <= maxCenterDriftNorm && clipsRequiredRegion)
+            ) {
                 commands.add(
                     AiFaceGuardCommand(
                         action = AiFaceGuardAction.RESIZE_MASK_TO_FACE,
                         trackId = tid,
                         targetBounds = RectF(obs.normBounds),
-                        reason = "mask_scale_mismatch"
+                        reason = if (clipsRequiredRegion) "mask_incomplete_feature_coverage" else "mask_scale_mismatch"
                     )
                 )
             } else if (centerDrift > maxCenterDriftNorm) {

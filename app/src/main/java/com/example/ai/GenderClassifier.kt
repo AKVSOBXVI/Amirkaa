@@ -56,7 +56,7 @@ class LiteRtGenderClassifier(
             }
             val interp = try {
                 val accelOptions = Interpreter.Options().apply {
-                    numThreads = 2
+                    numThreads = 3
                     setUseXNNPACK(true)
                     setCancellable(true)
                 }

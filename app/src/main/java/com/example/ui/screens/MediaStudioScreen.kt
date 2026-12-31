@@ -89,7 +89,11 @@ fun MediaStudioScreen(
     onToggleSmartLockAt: (Float, Float) -> Unit = { _, _ -> },
     onClearSmartLock: () -> Unit = {},
     onSave: () -> Unit,
-    onShare: (Context) -> Unit
+    onShare: (Context) -> Unit,
+    onPhotoCapturedUri: (Uri) -> Unit = onPickPhotoUri,
+    onVideoCapturedUri: (Uri) -> Unit = onPickVideoUri,
+    onDiscardCapture: () -> Unit = {},
+    onContinueCapture: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -115,7 +119,11 @@ fun MediaStudioScreen(
             onToggleSmartLockAt = onToggleSmartLockAt,
             onClearSmartLock = onClearSmartLock,
             onSave = onSave,
-            onShare = onShare
+            onShare = onShare,
+            onPhotoCapturedUri = onPhotoCapturedUri,
+            onVideoCapturedUri = onVideoCapturedUri,
+            onDiscardCapture = onDiscardCapture,
+            onContinueCapture = onContinueCapture
         )
     }
 }
@@ -135,6 +143,10 @@ fun MediaStudioPanel(
     onClearSmartLock: () -> Unit = {},
     onSave: () -> Unit,
     onShare: (Context) -> Unit,
+    onPhotoCapturedUri: (Uri) -> Unit = onPickPhotoUri,
+    onVideoCapturedUri: (Uri) -> Unit = onPickVideoUri,
+    onDiscardCapture: () -> Unit = {},
+    onContinueCapture: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -181,7 +193,7 @@ fun MediaStudioPanel(
     ) { success ->
         val uri = pendingCaptureUri
         if (success && uri != null) {
-            onPickPhotoUri(uri)
+            onPhotoCapturedUri(uri)
         } else if (!success) {
             onNotifyMessage("تم إلغاء التقاط الصورة")
         }
@@ -195,7 +207,7 @@ fun MediaStudioPanel(
     ) { success ->
         val uri = pendingVideoUri
         if (success && uri != null) {
-            onPickVideoUri(uri)
+            onVideoCapturedUri(uri)
         } else if (!success) {
             onNotifyMessage("تم إلغاء تصوير الفيديو")
         }
@@ -610,7 +622,47 @@ fun MediaStudioPanel(
             )
         }
 
-        if (state.blurredBitmap != null || state.videoUri != null) {
+        if (state.pendingCaptureReview && (state.blurredBitmap != null || state.videoUri != null)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDiscardCapture,
+                    shape = RoundedCornerShape(50.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("capture_discard_btn")
+                ) {
+                    Text(
+                        text = "تجاهل",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                Button(
+                    onClick = onContinueCapture,
+                    shape = RoundedCornerShape(50.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("capture_continue_btn")
+                ) {
+                    Text(
+                        text = "متابعة",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        } else if (state.blurredBitmap != null || state.videoUri != null) {
             var showSaveConfirmDialog by remember { mutableStateOf(false) }
 
             if (showSaveConfirmDialog) {

@@ -140,6 +140,7 @@ object BlurRenderer {
                 isSmartLocked = group.isSmartLocked,
                 excludeBeard = group.excludeBeard,
                 isFullBody = group.isFullBody || group.isOverrideLingerieBody,
+                isFeaturesOnly = group.isFeaturesOnly && !group.isMergedGroup && !group.isFullBody && !group.isOverrideLingerieBody,
                 showSmartLockChrome = showSmartLockChrome
             )
         }
@@ -406,6 +407,30 @@ object BlurRenderer {
         val b = (faceRect.bottom + fh * bottomExpand).coerceIn(t + 2f, maxHeight)
         return RectF(l, t, r, b)
     }
+
+    /**
+     * Computes a tight feathered oval strictly wrapping **facial features only**
+     * (eyebrows, eyes, nose, and mouth) WITHOUT expanding up onto the forehead, hair,
+     * ears, or down onto the chin.
+     */
+    fun computeFeaturesOnlyOvalRect(
+        featuresRect: RectF,
+        maxWidth: Float,
+        maxHeight: Float
+    ): RectF {
+        val fw = featuresRect.width()
+        val fh = featuresRect.height()
+        val padX = fw * FEATURES_ONLY_SIDE_EXPAND_RATIO
+        val padY = fh * FEATURES_ONLY_VERTICAL_EXPAND_RATIO
+        val l = (featuresRect.left - padX).coerceIn(0f, maxWidth)
+        val t = (featuresRect.top - padY).coerceIn(0f, maxHeight)
+        val r = (featuresRect.right + padX).coerceIn(l + 2f, maxWidth)
+        val b = (featuresRect.bottom + padY).coerceIn(t + 2f, maxHeight)
+        return RectF(l, t, r, b)
+    }
+
+    const val FEATURES_ONLY_SIDE_EXPAND_RATIO = 0.04f
+    const val FEATURES_ONLY_VERTICAL_EXPAND_RATIO = 0.04f
 
     /**
      * Computes a soft **vertical** rounded-rectangle Shield Mode box covering the FULL face
@@ -909,6 +934,7 @@ object BlurRenderer {
         isSmartLocked: Boolean = false,
         excludeBeard: Boolean = false,
         isFullBody: Boolean = false,
+        isFeaturesOnly: Boolean = false,
         showSmartLockChrome: Boolean = true
     ) {
         val left = rect.left.roundToInt().coerceIn(0, (source.width - 1).coerceAtLeast(0))
@@ -951,12 +977,20 @@ object BlurRenderer {
                 safeH = safeH,
                 grayscale = grayscale
             )
-            val ovalRect = computeForeheadToChinOvalRect(
-                faceRect = rect,
-                maxWidth = source.width.toFloat(),
-                maxHeight = source.height.toFloat(),
-                excludeBeard = excludeBeard
-            )
+            val ovalRect = if (isFeaturesOnly) {
+                computeFeaturesOnlyOvalRect(
+                    featuresRect = rect,
+                    maxWidth = source.width.toFloat(),
+                    maxHeight = source.height.toFloat()
+                )
+            } else {
+                computeForeheadToChinOvalRect(
+                    faceRect = rect,
+                    maxWidth = source.width.toFloat(),
+                    maxHeight = source.height.toFloat(),
+                    excludeBeard = excludeBeard
+                )
+            }
             if (contour.size >= 3) {
                 drawOrganicFeatheredContour(canvas, source, contour, ovalRect, skinHazeColor, rollAngleDeg, yawAngleDeg, intensity)
             } else {

@@ -81,7 +81,11 @@ fun HomeScreen(
     onShare: (Context) -> Unit,
     onOpenShield: () -> Unit,
     onOpenApps: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onPhotoCapturedUri: (Uri) -> Unit = onPickPhotoUri,
+    onVideoCapturedUri: (Uri) -> Unit = onPickVideoUri,
+    onDiscardCapture: () -> Unit = {},
+    onContinueCapture: () -> Unit = {}
 ) {
     val shieldActive = shieldStatus == ScreenShieldStatus.RUNNING
     val renderMode by ScreenShieldService.renderModeFlow.collectAsStateWithLifecycle()
@@ -231,7 +235,11 @@ fun HomeScreen(
                     onToggleSmartLockAt = onToggleSmartLockAt,
                     onClearSmartLock = onClearSmartLock,
                     onSave = onSave,
-                    onShare = onShare
+                    onShare = onShare,
+                    onPhotoCapturedUri = onPhotoCapturedUri,
+                    onVideoCapturedUri = onVideoCapturedUri,
+                    onDiscardCapture = onDiscardCapture,
+                    onContinueCapture = onContinueCapture
                 )
             }
         } else {

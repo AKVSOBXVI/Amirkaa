@@ -343,6 +343,26 @@ class FocusedGenderBlurEngine(
             val rightEyeContourNorm = extractNormalizedContourPoints(face, FaceContour.RIGHT_EYE, detW, detH)
             val upperLipNorm = extractNormalizedContourPoints(face, FaceContour.UPPER_LIP_TOP, detW, detH)
             val lowerLipNorm = extractNormalizedContourPoints(face, FaceContour.LOWER_LIP_BOTTOM, detW, detH)
+            val noseBaseNorm = face.getLandmark(FaceLandmark.NOSE_BASE)?.position?.let {
+                PointF(((it.x * invScale) / sourceW).coerceIn(0f, 1f), ((it.y * invScale) / sourceH).coerceIn(0f, 1f))
+            }
+            val mouthLeftNorm = face.getLandmark(FaceLandmark.MOUTH_LEFT)?.position?.let {
+                PointF(((it.x * invScale) / sourceW).coerceIn(0f, 1f), ((it.y * invScale) / sourceH).coerceIn(0f, 1f))
+            }
+            val mouthRightNorm = face.getLandmark(FaceLandmark.MOUTH_RIGHT)?.position?.let {
+                PointF(((it.x * invScale) / sourceW).coerceIn(0f, 1f), ((it.y * invScale) / sourceH).coerceIn(0f, 1f))
+            }
+            val mouthBottomNorm = face.getLandmark(FaceLandmark.MOUTH_BOTTOM)?.position?.let {
+                PointF(((it.x * invScale) / sourceW).coerceIn(0f, 1f), ((it.y * invScale) / sourceH).coerceIn(0f, 1f))
+            }
+            val landmarkFeaturePoints = listOfNotNull(
+                leftEyeNorm, rightEyeNorm, noseBaseNorm, mouthLeftNorm, mouthRightNorm, mouthBottomNorm
+            )
+            val allFacialFeaturePoints = leftBrowTopNorm + rightBrowTopNorm +
+                leftBrowBotNorm + rightBrowBotNorm +
+                leftEyeContourNorm + rightEyeContourNorm +
+                noseBridgeNorm + noseBottomNorm +
+                upperLipNorm + lowerLipNorm + landmarkFeaturePoints
             val leftBrowNorm = leftBrowTopNorm.takeIf { it.isNotEmpty() }?.let { pts ->
                 PointF(
                     pts.map { it.x }.average().toFloat(),
@@ -535,8 +555,7 @@ class FocusedGenderBlurEngine(
                     contour = normContour,
                     leftEye = leftEyeNorm,
                     rightEye = rightEyeNorm,
-                    featurePoints = leftBrowTopNorm + rightBrowTopNorm + leftEyeContourNorm + rightEyeContourNorm +
-                        noseBridgeNorm + noseBottomNorm + upperLipNorm + lowerLipNorm
+                    featurePoints = allFacialFeaturePoints
                 )
                 BlurMode.FACE -> motion.faceBounds
             }
@@ -545,8 +564,7 @@ class FocusedGenderBlurEngine(
                 BlurMode.EYES -> buildInnerFacialFeatureContour(
                     faceNormBounds = motion.faceBounds,
                     rawFaceContour = normContour,
-                    featurePoints = leftBrowTopNorm + rightBrowTopNorm + leftEyeContourNorm + rightEyeContourNorm +
-                        noseBridgeNorm + noseBottomNorm + upperLipNorm + lowerLipNorm
+                    featurePoints = allFacialFeaturePoints
                 )
                 BlurMode.FACE -> normContour
             }
@@ -1391,7 +1409,9 @@ class FocusedGenderBlurEngine(
         }
 
         val maxDim = max(sourceW, sourceH)
-        val shouldUpscale = maxDim in 64..1024 && (isStaticFrame || primaryFaces.isEmpty() || accurateMode)
+        // Skip redundant upscaled second detection pass on live video frames when faces were already found
+        // (cuts per-frame latency ~2x and avoids 1440px bitmap churn & GC stalls every 3–5s).
+        val shouldUpscale = maxDim in 64..1024 && (isStaticFrame || primaryFaces.isEmpty())
         if (!shouldUpscale) return results
 
         val scaleFactor = (1440f / maxDim.toFloat()).coerceIn(1.35f, 2.0f)
@@ -1792,44 +1812,46 @@ class FocusedGenderBlurEngine(
             val w = faceNormBounds.width()
             val h = faceNormBounds.height()
             if (w <= 0f || h <= 0f) return RectF(faceNormBounds)
-            val safeMinL = (faceNormBounds.left + w * 0.08f).coerceIn(0f, 1f)
-            val safeMaxR = (faceNormBounds.right - w * 0.08f).coerceIn(safeMinL, 1f)
-            val safeMinT = (faceNormBounds.top + h * 0.14f).coerceIn(0f, 1f)
-            val safeMaxB = (faceNormBounds.bottom - h * 0.06f).coerceIn(safeMinT, 1f)
+            // Tight inner facial-features envelope: excludes forehead, hair, ears, and chin.
+            val safeMinL = (faceNormBounds.left + w * 0.09f).coerceIn(0f, 1f)
+            val safeMaxR = (faceNormBounds.right - w * 0.09f).coerceIn(safeMinL, 1f)
+            val safeMinT = (faceNormBounds.top + h * 0.19f).coerceIn(0f, 1f)
+            val safeMaxB = (faceNormBounds.bottom - h * 0.12f).coerceIn(safeMinT, 1f)
 
             val validPts = featurePoints.filter { it.x.isFinite() && it.y.isFinite() }
-            if (validPts.size >= 6) {
-                val padX = w * 0.045f
-                val padY = h * 0.045f
+            if (validPts.size >= 4) {
+                val padX = w * 0.04f
+                val padY = h * 0.035f
                 val l = (validPts.minOf { it.x } - padX).coerceIn(safeMinL, safeMaxR)
                 val r = (validPts.maxOf { it.x } + padX).coerceIn(l, safeMaxR)
                 val t = (validPts.minOf { it.y } - padY).coerceIn(safeMinT, safeMaxB)
                 val b = (validPts.maxOf { it.y } + padY).coerceIn(t, safeMaxB)
-                if (r - l >= w * 0.25f && b - t >= h * 0.25f) {
+                if (r - l >= w * 0.22f && b - t >= h * 0.20f) {
                     return RectF(l, t, r, b)
                 }
             }
 
+            // Geometric fallback tightly covering eyebrows -> eyes -> nose -> mouth only.
             val innerL = (faceNormBounds.left + w * 0.14f).coerceIn(0f, 1f)
             val innerR = (faceNormBounds.right - w * 0.14f).coerceIn(innerL, 1f)
             val innerT = if (leftEye != null && rightEye != null) {
-                (min(leftEye.y, rightEye.y) - h * 0.10f).coerceIn(safeMinT, safeMaxB)
+                (min(leftEye.y, rightEye.y) - h * 0.09f).coerceIn(safeMinT, safeMaxB)
             } else {
                 (faceNormBounds.top + h * 0.24f).coerceIn(0f, 1f)
             }
             val innerB = if (contour.size >= 6) {
                 val maxContourY = contour.maxOf { it.y }
-                (maxContourY - h * 0.10f).coerceIn(innerT, safeMaxB)
+                (maxContourY - h * 0.16f).coerceIn(innerT, safeMaxB)
             } else {
-                (faceNormBounds.bottom - h * 0.12f).coerceIn(innerT, 1f)
+                (faceNormBounds.bottom - h * 0.16f).coerceIn(innerT, 1f)
             }
             return RectF(innerL, innerT, innerR, innerB)
         }
 
         /**
          * Builds an ordered closed inner contour hugging eyebrows, eyes, nose, and mouth (or an
-         * inset version of [rawFaceContour]) strictly inside [faceNormBounds], keeping scalp hair,
-         * ears, neck, and background outside the blur region.
+         * inset version of [rawFaceContour]) strictly inside [faceNormBounds], keeping forehead,
+         * scalp hair, ears, chin, neck, and background outside the blur region.
          */
         fun buildInnerFacialFeatureContour(
             faceNormBounds: RectF,
@@ -1839,14 +1861,14 @@ class FocusedGenderBlurEngine(
             val w = faceNormBounds.width()
             val h = faceNormBounds.height()
             if (w <= 0f || h <= 0f) return emptyList()
-            val minX = faceNormBounds.left + w * 0.08f
-            val maxX = (faceNormBounds.right - w * 0.08f).coerceAtLeast(minX)
-            val minY = faceNormBounds.top + h * 0.14f
-            val maxY = (faceNormBounds.bottom - h * 0.06f).coerceAtLeast(minY)
+            val minX = faceNormBounds.left + w * 0.09f
+            val maxX = (faceNormBounds.right - w * 0.09f).coerceAtLeast(minX)
+            val minY = faceNormBounds.top + h * 0.19f
+            val maxY = (faceNormBounds.bottom - h * 0.12f).coerceAtLeast(minY)
 
             val validFeat = featurePoints.filter { it.x.isFinite() && it.y.isFinite() }
                 .map { PointF(it.x.coerceIn(minX, maxX), it.y.coerceIn(minY, maxY)) }
-            if (validFeat.size >= 6) {
+            if (validFeat.size >= 4) {
                 // Sort radially around feature centroid to produce a clean closed organic loop.
                 val cx = validFeat.map { it.x }.average().toFloat()
                 val cy = validFeat.map { it.y }.average().toFloat()
@@ -1858,8 +1880,8 @@ class FocusedGenderBlurEngine(
                 return rawFaceContour.mapNotNull { pt ->
                     if (!pt.x.isFinite() || !pt.y.isFinite()) null
                     else PointF(
-                        (cx + (pt.x - cx) * 0.82f).coerceIn(minX, maxX),
-                        (cy + (pt.y - cy) * 0.82f).coerceIn(minY, maxY)
+                        (cx + (pt.x - cx) * 0.78f).coerceIn(minX, maxX),
+                        (cy + (pt.y - cy) * 0.68f).coerceIn(minY, maxY)
                     )
                 }
             }

@@ -290,7 +290,11 @@ class TrackedVideoMaskOverlayView(context: Context) : View(context) {
             if (faceRectPx.width() <= 2f || faceRectPx.height() <= 2f) continue
 
             val rgb = colors[group.groupId] ?: defaultColor
-            val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
+            val oval = if (group.isFeaturesOnly) {
+                BlurRenderer.computeFeaturesOnlyOvalRect(faceRectPx, vw, vh)
+            } else {
+                BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
+            }
             val tilt = group.rollAngleDeg.coerceIn(-45f, 45f)
 
             if (!group.isMergedGroup && group.contour.size >= 3) {
@@ -390,17 +394,30 @@ fun VideoMaskPreviewPlayer(
         var cachedColors: Map<String, Int> = emptyMap()
         var lastTimestampMs = 0L
         var lastPoseRefreshMs = 0L
+        var reusableFrameBmp: android.graphics.Bitmap? = null
         val poseRefreshIntervalMs = when (settings.powerProfile) {
-            com.example.domain.model.PowerProfile.MAX_SPEED -> 180L
-            com.example.domain.model.PowerProfile.BALANCED -> 260L
-            com.example.domain.model.PowerProfile.BATTERY_SAVER -> 420L
+            com.example.domain.model.PowerProfile.MAX_SPEED -> 100L
+            com.example.domain.model.PowerProfile.BALANCED -> 140L
+            com.example.domain.model.PowerProfile.BATTERY_SAVER -> 240L
+        }
+        val targetFrameIntervalMs = when (settings.powerProfile) {
+            com.example.domain.model.PowerProfile.MAX_SPEED -> 16L
+            com.example.domain.model.PowerProfile.BALANCED -> 24L
+            com.example.domain.model.PowerProfile.BATTERY_SAVER -> 33L
         }
         val maxDetWidth = when (settings.powerProfile) {
-            com.example.domain.model.PowerProfile.MAX_SPEED -> 960
-            com.example.domain.model.PowerProfile.BALANCED -> 720
+            com.example.domain.model.PowerProfile.MAX_SPEED -> 840
+            com.example.domain.model.PowerProfile.BALANCED -> 640
             com.example.domain.model.PowerProfile.BATTERY_SAVER -> 480
         }
+        val effectiveVideoBlurTarget = if (settings.defaultRenderMode == com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.MEDIATOR_CONTOUR) {
+            com.example.domain.model.BlurTarget.EYES_ONLY
+        } else {
+            settings.blurTarget
+        }
+        try {
         while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
+            val loopStartMs = android.os.SystemClock.elapsedRealtime()
             val tv = textureViewState
             val mp = mediaPlayerState
             if (tv == null || !tv.isAvailable || tv.width < 16 || tv.height < 16 || mp == null) {
@@ -412,14 +429,25 @@ fun VideoMaskPreviewPlayer(
             lastTimestampMs = nowMs
             val detW = tv.width.coerceIn(240, maxDetWidth)
             val detH = (tv.height * (detW.toFloat() / tv.width.toFloat().coerceAtLeast(1f))).toInt().coerceIn(160, 1080)
-            val frameBmp = runCatching { tv.getBitmap(detW, detH) }.getOrNull()
+            // Reuse a single ARGB_8888 buffer across frames to prevent GC pauses every 3–5s.
+            val buffer = reusableFrameBmp?.takeIf { !it.isRecycled && it.width == detW && it.height == detH }
+                ?: run {
+                    reusableFrameBmp?.let { if (!it.isRecycled) it.recycle() }
+                    runCatching { android.graphics.Bitmap.createBitmap(detW, detH, android.graphics.Bitmap.Config.ARGB_8888) }.getOrNull()
+                }
+            reusableFrameBmp = buffer
+            val frameBmp = if (buffer != null) {
+                runCatching { tv.getBitmap(buffer) }.getOrNull()
+            } else {
+                null
+            }
             if (frameBmp == null) {
-                kotlinx.coroutines.delay(33L)
+                kotlinx.coroutines.delay(24L)
                 continue
             }
 
             val updated = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                try {
+                run {
                     val lumaInfo = opticalFlow.captureLumaFrame(frameBmp)
                     val activeIds = cachedGroups.map { it.groupId }
                     val runDeepAudit = cachedGroups.isEmpty() || auditCadence.shouldRunDeepAudit(nowMs, activeIds)
@@ -434,7 +462,7 @@ fun VideoMaskPreviewPlayer(
                         val result = detectorEngine.detectMasks(
                             bitmap = frameBmp,
                             personFilter = settings.personFilter,
-                            blurTarget = settings.blurTarget,
+                            blurTarget = effectiveVideoBlurTarget,
                             isStaticFrame = false,
                             nowMs = nowMs,
                             femaleAuditThreshold = settings.femaleAuditThreshold,
@@ -647,8 +675,6 @@ fun VideoMaskPreviewPlayer(
                         }
                         shifted to cachedColors
                     }
-                } finally {
-                    if (!frameBmp.isRecycled) frameBmp.recycle()
                 }
             }
             overlayViewState?.updateLive(
@@ -661,7 +687,18 @@ fun VideoMaskPreviewPlayer(
                 newShowSmartLockChrome = settings.showSmartLockChrome
             )
             activeCount = updated.first.size
-            kotlinx.coroutines.delay(24L)
+            // Adaptive pacing: never queue stale frames — sleep only if we finished ahead of the target frame budget.
+            val elapsedMs = (android.os.SystemClock.elapsedRealtime() - loopStartMs).coerceAtLeast(0L)
+            val remainingMs = (targetFrameIntervalMs - elapsedMs).coerceAtLeast(0L)
+            if (remainingMs > 0L) {
+                kotlinx.coroutines.delay(remainingMs)
+            } else {
+                kotlinx.coroutines.yield()
+            }
+        }
+        } finally {
+            reusableFrameBmp?.let { if (!it.isRecycled) it.recycle() }
+            reusableFrameBmp = null
         }
     }
 
@@ -911,8 +948,12 @@ private class LiveVideoMaskOverlayView(context: Context) : View(context) {
                 continue
             }
 
-            val oval = BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
-            // Anchor full forehead-to-chin affine oval tilted with head roll (never collapses to an isolated nose spot).
+            val oval = if (group.isFeaturesOnly) {
+                BlurRenderer.computeFeaturesOnlyOvalRect(faceRectPx, vw, vh)
+            } else {
+                BlurRenderer.computeForeheadToChinOvalRect(faceRectPx, vw, vh, group.excludeBeard)
+            }
+            // Anchor tight features-only (eyebrows/eyes/nose/mouth) or face oval tilted with head roll.
             BlurRenderer.drawUniformHazyOval(canvas, oval, tilt, rgb, ovalPaint, yawAngleDeg = yaw, intensity = effIntensity)
 
             if (!group.isMergedGroup && group.contour.size >= 6) {

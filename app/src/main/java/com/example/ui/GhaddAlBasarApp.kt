@@ -193,7 +193,11 @@ fun GhaddAlBasarApp(
                         onShare = viewModel::shareBlurredImage,
                         onOpenShield = { currentTab = AppTab.SHIELD },
                         onOpenApps = { currentTab = AppTab.APPS },
-                        onOpenSettings = { currentTab = AppTab.SETTINGS }
+                        onOpenSettings = { currentTab = AppTab.SETTINGS },
+                        onPhotoCapturedUri = { uri -> viewModel.loadAndBlurImage(uri, isFromCapture = true) },
+                        onVideoCapturedUri = { uri -> viewModel.loadAndBlurVideoFrame(uri, isFromCapture = true) },
+                        onDiscardCapture = viewModel::discardCaptureResult,
+                        onContinueCapture = viewModel::confirmCaptureResult
                     )
                     AppTab.LIVE -> LiveStreamBlurScreen(
                         settings = settings,

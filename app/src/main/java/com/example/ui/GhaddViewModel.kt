@@ -71,7 +71,8 @@ data class StudioUiState(
     val videoTimeline: List<VideoTrackedKeyframe> = emptyList(),
     val isAnalyzingVideo: Boolean = false,
     val isExportingVideo: Boolean = false,
-    val videoExportProgress: Int = 0
+    val videoExportProgress: Int = 0,
+    val pendingCaptureReview: Boolean = false
 )
 
 class GhaddViewModel(application: Application) : AndroidViewModel(application) {
@@ -458,7 +459,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         return runCatching { Bitmap.createBitmap(source, x, y, cropW, cropH) }.getOrDefault(source)
     }
 
-    fun loadAndBlurImage(uri: Uri) {
+    fun loadAndBlurImage(uri: Uri, isFromCapture: Boolean = false) {
         videoAnalysisJob?.cancel()
         viewModelScope.launch {
             _studioState.value = _studioState.value.copy(
@@ -467,12 +468,14 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 videoUri = null,
                 videoTimeline = emptyList(),
                 isAnalyzingVideo = false,
-                cropPreset = PhotoCropPreset.ORIGINAL
+                cropPreset = PhotoCropPreset.ORIGINAL,
+                pendingCaptureReview = isFromCapture
             )
             val decoded = withContext(Dispatchers.IO) { decodeBitmap(getApplication(), uri) }
             if (decoded == null) {
                 _studioState.value = _studioState.value.copy(
                     isProcessing = false,
+                    pendingCaptureReview = false,
                     message = "تعذر قراءة الصورة المختارة"
                 )
                 return@launch
@@ -487,7 +490,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadAndBlurVideoFrame(uri: Uri) {
+    fun loadAndBlurVideoFrame(uri: Uri, isFromCapture: Boolean = false) {
         videoAnalysisJob?.cancel()
         videoAnalysisJob = viewModelScope.launch {
             val activeSettings = settings.value
@@ -496,7 +499,8 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 isAnalyzingVideo = false,
                 videoUri = uri,
                 videoTimeline = emptyList(),
-                message = "تتبع فيديو لحظي (مرور واحد دون إعادة) • قناع الوسيط الناعم"
+                pendingCaptureReview = isFromCapture,
+                message = "تتبع فيديو لحظي على الملامح فقط • قناع الوسيط الناعم"
             )
             val context = getApplication<Application>()
             val firstFrame = withContext(Dispatchers.IO) { extractVideoFrame(context, uri, 0L) }
@@ -505,6 +509,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     isProcessing = false,
                     isAnalyzingVideo = false,
                     videoUri = null,
+                    pendingCaptureReview = false,
                     message = "تعذر قراءة إطارات الفيديو المختار"
                 )
                 return@launch
@@ -521,9 +526,29 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 isProcessing = false,
                 isAnalyzingVideo = false,
                 videoUri = uri,
-                message = "تشغيل وتتبع لحظي بمرور واحد • تدقيق خلفي كل 1000ms"
+                pendingCaptureReview = isFromCapture,
+                message = "تشغيل وتتبع لحظي مستمر • تدقيق خلفي كل 1000ms"
             )
         }
+    }
+
+    /**
+     * Confirms keeping the captured photo/video result and moves to Save/Share actions.
+     */
+    fun confirmCaptureResult() {
+        _studioState.value = _studioState.value.copy(pendingCaptureReview = false)
+    }
+
+    /**
+     * Discards the current processed result WITHOUT deleting the original captured photo/video file.
+     */
+    fun discardCaptureResult() {
+        videoAnalysisJob?.cancel()
+        reprocessJob?.cancel()
+        detectorEngine.resetTrackingState()
+        _studioState.value = StudioUiState(
+            message = "تم تجاهل التعديل — لم يتم حذف الملف الأصلي"
+        )
     }
 
     /**
@@ -543,9 +568,14 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         val idMatcher = com.aistudio.ghaddalbasar.khfpzm.ai.MultiFaceTrackMatcher(expireAfterMs = 110L)
         var lastPoseRefreshMs = 0L
         val poseRefreshIntervalMs = when (activeSettings.powerProfile) {
-            PowerProfile.MAX_SPEED -> 180L
-            PowerProfile.BALANCED -> 260L
-            PowerProfile.BATTERY_SAVER -> 420L
+            PowerProfile.MAX_SPEED -> 100L
+            PowerProfile.BALANCED -> 140L
+            PowerProfile.BATTERY_SAVER -> 240L
+        }
+        val effectiveVideoTarget = if (activeSettings.defaultRenderMode == com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.MEDIATOR_CONTOUR) {
+            BlurTarget.EYES_ONLY
+        } else {
+            activeSettings.blurTarget
         }
         detectorEngine.resetTrackingState()
 
@@ -561,7 +591,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     detectorEngine.detectMasks(
                         bitmap = frameBmp,
                         personFilter = activeSettings.personFilter,
-                        blurTarget = activeSettings.blurTarget,
+                        blurTarget = effectiveVideoTarget,
                         isStaticFrame = false,
                         nowMs = tMs,
                         femaleAuditThreshold = activeSettings.femaleAuditThreshold,
@@ -796,10 +826,15 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
         _studioState.value = _studioState.value.copy(originalBitmap = original, isProcessing = true, message = null)
         val outcome = withContext(Dispatchers.Default) {
             detectorEngine.resetTrackingState()
+            val effectiveTarget = if (activeSettings.defaultRenderMode == com.aistudio.ghaddalbasar.khfpzm.ai.BlurRenderMode.MEDIATOR_CONTOUR) {
+                BlurTarget.EYES_ONLY
+            } else {
+                activeSettings.blurTarget
+            }
             val result = detectorEngine.detectMasks(
                 bitmap = original,
                 personFilter = activeSettings.personFilter,
-                blurTarget = activeSettings.blurTarget,
+                blurTarget = effectiveTarget,
                 isStaticFrame = !isVideoFrame,
                 femaleAuditThreshold = activeSettings.femaleAuditThreshold,
                 maleAuditThreshold = activeSettings.maleAuditThreshold
