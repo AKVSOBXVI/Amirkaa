@@ -189,6 +189,7 @@ class FocusedGenderBlurEngine(
     )
 
     private val trackStates = ConcurrentHashMap<Int, FocusedTrackState>()
+    private val sensitivePersistence = SensitiveContentPersistenceTracker()
     @Volatile
     private var faceDetector: FaceDetector? = null
     @Volatile
@@ -279,8 +280,22 @@ class FocusedGenderBlurEngine(
 
             val leftEyePx = face.getLandmark(FaceLandmark.LEFT_EYE)?.position?.let { PointF(it.x * invScale, it.y * invScale) }
             val rightEyePx = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position?.let { PointF(it.x * invScale, it.y * invScale) }
+            val leftEarPx = face.getLandmark(FaceLandmark.LEFT_EAR)?.position?.let { PointF(it.x * invScale, it.y * invScale) }
+            val rightEarPx = face.getLandmark(FaceLandmark.RIGHT_EAR)?.position?.let { PointF(it.x * invScale, it.y * invScale) }
             val rollDeg = resolveEyeRollAngleDeg(leftEyePx, rightEyePx, face.headEulerAngleZ)
             val yawDeg = face.headEulerAngleY
+            val earAnchoredFaceNorm = if (leftEarPx != null && rightEarPx != null && abs(rightEarPx.x - leftEarPx.x) > boundsPx.width() * 0.45f) {
+                val earMinX = (minOf(leftEarPx.x, rightEarPx.x) / sourceW).coerceIn(0f, rawFullFaceNorm.left + 0.02f)
+                val earMaxX = (maxOf(leftEarPx.x, rightEarPx.x) / sourceW).coerceIn(rawFullFaceNorm.right - 0.02f, 1f)
+                RectF(
+                    minOf(rawFullFaceNorm.left, earMinX).coerceIn(0f, 1f),
+                    rawFullFaceNorm.top,
+                    maxOf(rawFullFaceNorm.right, earMaxX).coerceIn(0f, 1f),
+                    rawFullFaceNorm.bottom
+                )
+            } else {
+                rawFullFaceNorm
+            }
 
             val alignedCrop = alignFaceCrop(
                 source = bitmap,
@@ -378,31 +393,38 @@ class FocusedGenderBlurEngine(
                 (bodyNormBounds.bottom * sourceH).coerceIn(0f, sourceH.toFloat())
             )
             var isRevealingByLabels = false
+            var bodyAnalysisResult: com.example.ai.BodySubjectAnalysis? = null
             if (speciesFilter != null) {
                 val bodyCrop = extractCropSafe(bitmap, bodyPx)
                 if (bodyCrop != null) {
                     try {
                         val bodyAnalysis = speciesFilter.analyzeBodySubjectCrop(bodyCrop)
+                        bodyAnalysisResult = bodyAnalysis
                         isRevealingByLabels = bodyAnalysis.isRevealingClothing
                     } finally {
                         if (!bodyCrop.isRecycled) bodyCrop.recycle()
                     }
                 }
             }
-            val sensitiveAssessment = sensitiveContentDetector?.evaluateBodyCrop(
+            val rawSensitiveAssessment = sensitiveContentDetector?.evaluateBodyCrop(
                 frameBitmap = bitmap,
-                faceNormBounds = rawFullFaceNorm,
+                faceNormBounds = earAnchoredFaceNorm,
                 bodyNormBounds = bodyNormBounds,
-                explicitFlagFromPrimary = isRevealingByLabels
+                explicitFlagFromPrimary = isRevealingByLabels,
+                bodyAnalysis = bodyAnalysisResult
             )
+            val sensitiveAssessment = rawSensitiveAssessment?.let {
+                sensitivePersistence.update(trackingId, it)
+            }
             val isRevealingDetected = sensitiveAssessment?.isSensitive ?: isRevealingByLabels
+            val effectiveBodyBounds = sensitiveAssessment?.takeIf { it.isSensitive }?.sensitiveNormBounds ?: bodyNormBounds
 
             val prevState = trackStates[trackingId]
             val overrideActive = isRevealingDetected || (prevState?.isOverrideLingerieBody == true)
             val motion = computeTrackedBounds(
                 prev = prevState,
-                incomingFaceNorm = rawFullFaceNorm,
-                incomingBodyNorm = bodyNormBounds,
+                incomingFaceNorm = earAnchoredFaceNorm,
+                incomingBodyNorm = effectiveBodyBounds,
                 isStaticFrame = isStaticFrame,
                 nowMs = nowMs,
                 incomingRollDeg = rollDeg,
@@ -1335,6 +1357,7 @@ class FocusedGenderBlurEngine(
                 trackStates.remove(tid, state)
             }
         }
+        sensitivePersistence.pruneMissingTracks(trackStates.keys)
     }
 
     private data class ScaledFaceHit(

@@ -13,6 +13,14 @@ enum class AudioAlertLevel {
     ALERT
 }
 
+enum class AudioAcousticContext {
+    QUIET,
+    SPEECH_LIKE,
+    TONAL_OR_MUSIC,
+    HIGH_ENERGY,
+    BROADBAND_NOISE
+}
+
 data class AudioAnalysisResult(
     val rmsDb: Float,
     val normalizedLevel: Float,
@@ -21,18 +29,21 @@ data class AudioAnalysisResult(
     val sustainedFrames: Int,
     val alertLevel: AudioAlertLevel,
     val shouldTriggerAction: Boolean,
-    val reasonAr: String
+    val reasonAr: String,
+    val acousticContext: AudioAcousticContext = AudioAcousticContext.QUIET,
+    val genderInferredFromVoice: Boolean = false,
+    val identityInferredFromVoice: Boolean = false,
+    val canTriggerBlurAlone: Boolean = false
 )
 
 /**
  * Strictly local, on-device PCM 16-bit audio analyzer for Sound Guard.
  * Zero audio is ever recorded, saved to disk, or uploaded to any server.
  *
- * Detects sustained loud/intense vocal or music-energy segments via:
- * - RMS loudness in dBFS
- * - Zero-crossing rate (differentiates voiced/tonal audio from broadband silence)
- * - Short-lag normalized autocorrelation pitch/harmonicity strength (proxy for singing/music/high-pitched vocal bursts)
- * - Consecutive-frame hysteresis so brief knocks/coughs never cause false alerts.
+ * Privacy & fairness invariants:
+ * - Never infers a speaker's gender or identity from voice.
+ * - Never triggers or removes visual blur on its own (`canTriggerBlurAlone = false`).
+ * - Processes short RAM buffers locally only when the user enables Sound Guard & grants consent.
  */
 class AudioContentAnalyzer(
     private val sampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ,
@@ -64,7 +75,11 @@ class AudioContentAnalyzer(
                 sustainedFrames = 0,
                 alertLevel = AudioAlertLevel.QUIET,
                 shouldTriggerAction = false,
-                reasonAr = "هادئ"
+                reasonAr = "هادئ",
+                acousticContext = AudioAcousticContext.QUIET,
+                genderInferredFromVoice = false,
+                identityInferredFromVoice = false,
+                canTriggerBlurAlone = false
             )
         }
 
@@ -113,6 +128,14 @@ class AudioContentAnalyzer(
             sustainedAlertFrames = (sustainedAlertFrames - 1).coerceAtLeast(0)
         }
 
+        val context = when {
+            rmsDb < -45f -> AudioAcousticContext.QUIET
+            isHighIntensitySpike -> AudioAcousticContext.HIGH_ENERGY
+            harmonicity >= 0.62f && zcr in 0.02f..0.28f -> AudioAcousticContext.TONAL_OR_MUSIC
+            harmonicity >= 0.30f && zcr in 0.03f..0.35f -> AudioAcousticContext.SPEECH_LIKE
+            else -> AudioAcousticContext.BROADBAND_NOISE
+        }
+
         val level = when {
             rmsDb < -45f -> AudioAlertLevel.QUIET
             sustainedAlertFrames >= requiredSustained -> AudioAlertLevel.ALERT
@@ -142,7 +165,11 @@ class AudioContentAnalyzer(
             sustainedFrames = sustainedAlertFrames,
             alertLevel = level,
             shouldTriggerAction = shouldTrigger,
-            reasonAr = reason
+            reasonAr = reason,
+            acousticContext = context,
+            genderInferredFromVoice = false,
+            identityInferredFromVoice = false,
+            canTriggerBlurAlone = false
         )
     }
 

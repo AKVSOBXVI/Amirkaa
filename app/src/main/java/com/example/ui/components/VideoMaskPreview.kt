@@ -13,13 +13,17 @@ import android.view.Choreographer
 import android.view.View
 import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Pause
@@ -46,6 +50,16 @@ import com.example.ai.BlurRenderer
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * Concise, non-intrusive AI status labels displayed in a small corner pill during video playback.
+ */
+enum class VideoAiPipelineStatus(val labelAr: String) {
+    DETECTING_FACES("جارٍ اكتشاف الوجوه"),
+    TRACKING_FACES("جارٍ تتبع الوجوه"),
+    BLUR_ACTIVE("التمويه يعمل"),
+    VERIFYING_COVERAGE("جارٍ التحقق من التغطية")
+}
 
 /**
  * Analyzed video keyframe holding grouped Media Mode masks and their warm earthy hazy colors.
@@ -330,12 +344,14 @@ fun VideoMaskPreviewPlayer(
     var overlayViewState by remember(videoUri) { mutableStateOf<LiveVideoMaskOverlayView?>(null) }
     var videoDims by remember(videoUri) { mutableStateOf(0 to 0) }
     var activeCount by remember(videoUri) { mutableStateOf(0) }
+    var pipelineStatus by remember(videoUri) { mutableStateOf(VideoAiPipelineStatus.DETECTING_FACES) }
 
     val detectorEngine = remember(videoUri) { com.example.ai.PersonDetectorEngine(context.applicationContext) }
     val opticalFlow = remember(videoUri) { com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker() }
     val idMatcher = remember(videoUri) { com.aistudio.ghaddalbasar.khfpzm.ai.MultiFaceTrackMatcher(expireAfterMs = 110L) }
+    val aiFaceGuard = remember(videoUri) { com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuard(holdGraceMs = 180L) }
     val coordinators = remember(videoUri) { HashMap<String, SingleLayerBlurCoordinator>() }
-    val auditCadence = remember(videoUri) { com.example.shared.ScreenReadAuditCadenceController() }
+    val auditCadence = remember(videoUri) { com.example.shared.ScreenReadAuditCadenceController(auditIntervalMs = 1000L) }
 
     DisposableEffect(videoUri) {
         onDispose {
@@ -348,6 +364,7 @@ fun VideoMaskPreviewPlayer(
             detectorEngine.close()
             opticalFlow.reset()
             idMatcher.reset()
+            aiFaceGuard.reset()
             coordinators.clear()
             auditCadence.reset()
         }
@@ -409,6 +426,11 @@ fun VideoMaskPreviewPlayer(
                     val runFastPoseRefresh = !runDeepAudit && (nowMs - lastPoseRefreshMs) >= poseRefreshIntervalMs
 
                     if (runDeepAudit || runFastPoseRefresh) {
+                        pipelineStatus = if (runDeepAudit && cachedGroups.isNotEmpty()) {
+                            VideoAiPipelineStatus.VERIFYING_COVERAGE
+                        } else {
+                            VideoAiPipelineStatus.DETECTING_FACES
+                        }
                         val result = detectorEngine.detectMasks(
                             bitmap = frameBmp,
                             personFilter = settings.personFilter,
@@ -505,6 +527,62 @@ fun VideoMaskPreviewPlayer(
                                 )
                             }
                         }
+                        // Independent second-stage coverage audit catches missed or lagging masks immediately.
+                        val guardObs = ArrayList<com.aistudio.ghaddalbasar.khfpzm.guard.FaceGuardObservation>(result.masks.size)
+                        val activeNumericIds = ArrayList<Int>(outGroups.size)
+                        val guardBoundsMap = HashMap<Int, RectF>(outGroups.size)
+                        val groupIdByRawIndex = HashMap<Int, Int>(outGroups.size)
+                        for (g in outGroups) {
+                            val numId = g.groupId.substringAfter("face_").toIntOrNull() ?: continue
+                            activeNumericIds.add(numId)
+                            guardBoundsMap[numId] = g.bounds
+                            val nearestIdx = result.masks.indices.minByOrNull { idx ->
+                                val rm = result.masks[idx].targetNormBounds
+                                abs(rm.centerX() - g.bounds.centerX()) + abs(rm.centerY() - g.bounds.centerY())
+                            }
+                            if (nearestIdx != null) groupIdByRawIndex[nearestIdx] = numId
+                        }
+                        result.masks.forEachIndexed { idx, m ->
+                            val alignedId = groupIdByRawIndex[idx] ?: m.trackingId
+                            guardObs.add(
+                                com.aistudio.ghaddalbasar.khfpzm.guard.FaceGuardObservation(
+                                    trackId = alignedId,
+                                    normBounds = m.targetNormBounds,
+                                    gender = m.gender,
+                                    confidence = m.appearanceConfidence,
+                                    isRevealingOverride = m.isOverrideLingerieBody,
+                                    beardMustacheScore = m.beardMustacheScore
+                                )
+                            )
+                        }
+                        val guardCmds = aiFaceGuard.evaluate(
+                            com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardSnapshot(
+                                timestampMs = nowMs,
+                                personFilter = settings.personFilter,
+                                observations = guardObs,
+                                activeTrackIds = activeNumericIds,
+                                activeBounds = guardBoundsMap,
+                                isStaticFrame = false
+                            )
+                        )
+                        for (cmd in guardCmds) {
+                            when (cmd.action) {
+                                com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardAction.UPDATE_MASK_POSITION,
+                                com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardAction.RESIZE_MASK_TO_FACE,
+                                com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardAction.REASSIGN_TRACK_MASK -> {
+                                    val target = cmd.targetBounds ?: continue
+                                    val targetGroupId = "face_${cmd.trackId}"
+                                    val i = outGroups.indexOfFirst { it.groupId == targetGroupId }
+                                    if (i >= 0) outGroups[i] = outGroups[i].copy(bounds = target)
+                                }
+                                com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardAction.REMOVE_NON_SELECTED_MASK -> {
+                                    val targetGroupId = "face_${cmd.trackId}"
+                                    outGroups.removeAll { it.groupId == targetGroupId }
+                                    outColors.remove(targetGroupId)
+                                }
+                                else -> Unit
+                            }
+                        }
                         coordinators.keys.toList().forEach { id ->
                             if (id !in seenIds) {
                                 coordinators.remove(id)
@@ -518,9 +596,15 @@ fun VideoMaskPreviewPlayer(
                         lumaInfo?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
                         cachedGroups = outGroups
                         cachedColors = outColors
+                        pipelineStatus = if (outGroups.isNotEmpty()) {
+                            VideoAiPipelineStatus.BLUR_ACTIVE
+                        } else {
+                            VideoAiPipelineStatus.DETECTING_FACES
+                        }
                         outGroups to outColors
                     } else {
-                        // Fast zero-delay optical-flow + Kalman tracking between 1800ms background audits.
+                        // Fast zero-delay optical-flow + Kalman tracking between 1-second background audits.
+                        // Shifts ONLY when optical-flow confidence is reliable (prevents random noise drift).
                         val shifted = ArrayList<GroupedBlurRegion>(cachedGroups.size)
                         val info = lumaInfo
                         for (g in cachedGroups) {
@@ -529,7 +613,11 @@ fun VideoMaskPreviewPlayer(
                             } else {
                                 com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.FrameDisplacement(0f, 0f, 0f)
                             }
-                            val movedBounds = opticalFlow.shiftRect(g.bounds, disp)
+                            val movedBounds = if (disp.confidence >= com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.MIN_RELIABLE_CONFIDENCE) {
+                                opticalFlow.shiftRect(g.bounds, disp)
+                            } else {
+                                RectF(g.bounds)
+                            }
                             val coord = coordinators.getOrPut(g.groupId) { SingleLayerBlurCoordinator(holdTimeoutMs = 110L) }
                             val stepped = coord.step(
                                 trackId = g.groupId,
@@ -552,6 +640,11 @@ fun VideoMaskPreviewPlayer(
                         }
                         info?.let { opticalFlow.updateReferenceLuma(it.first, it.second.first, it.second.second) }
                         cachedGroups = shifted
+                        pipelineStatus = if (shifted.isNotEmpty()) {
+                            VideoAiPipelineStatus.TRACKING_FACES
+                        } else {
+                            VideoAiPipelineStatus.DETECTING_FACES
+                        }
                         shifted to cachedColors
                     }
                 } finally {
@@ -652,20 +745,37 @@ fun VideoMaskPreviewPlayer(
         ) {
             Surface(
                 shape = RoundedCornerShape(50.dp),
-                color = MaterialTheme.colorScheme.background.copy(alpha = 0.82f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = MaterialTheme.colorScheme.background.copy(alpha = 0.68f),
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                modifier = Modifier.testTag("video_ai_status_pill")
             ) {
-                Text(
-                    text = if (activeCount > 0) {
-                        "تتبع لحظي • مرور واحد • $activeCount وجه"
-                    } else {
-                        "تتبع لحظي مباشر • تدقيق 1800ms"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    maxLines = 1
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    val dotColor = when (pipelineStatus) {
+                        VideoAiPipelineStatus.BLUR_ACTIVE -> MaterialTheme.colorScheme.primary
+                        VideoAiPipelineStatus.TRACKING_FACES -> MaterialTheme.colorScheme.secondary
+                        VideoAiPipelineStatus.VERIFYING_COVERAGE -> MaterialTheme.colorScheme.tertiary
+                        VideoAiPipelineStatus.DETECTING_FACES -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .background(dotColor, CircleShape)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (activeCount > 0 && pipelineStatus == VideoAiPipelineStatus.BLUR_ACTIVE) {
+                            "${pipelineStatus.labelAr} • $activeCount"
+                        } else {
+                            pipelineStatus.labelAr
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.92f),
+                        maxLines = 1
+                    )
+                }
             }
             Surface(
                 shape = RoundedCornerShape(50.dp),

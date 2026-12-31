@@ -597,7 +597,8 @@ object BlurRenderer {
             val workH = max(12, min(48, (ch.toFloat() / (max(cw, ch).toFloat() / 32f).coerceAtLeast(1f)).roundToInt()))
             val compact = Bitmap.createScaledBitmap(crop, workW, workH, true)
 
-            // Apply true 3-pass separable box blur (= Gaussian approximation) preserving exact original colors.
+            // Apply true 3-pass separable box blur (= Gaussian approximation) uniformly across the ENTIRE patch
+            // so blur strength is equal in the center and inner edges (zero radial blur gradient), preserving colors.
             val radius = (3f + clampedIntensity * (min(workW, workH) * 0.28f)).roundToInt().coerceIn(3, 12)
             val pixels = IntArray(workW * workH)
             compact.getPixels(pixels, 0, workW, 0, 0, workW, workH)

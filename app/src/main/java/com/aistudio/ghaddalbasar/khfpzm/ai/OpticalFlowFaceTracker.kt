@@ -114,7 +114,7 @@ class OpticalFlowFaceTracker(
     fun shiftRect(normBounds: RectF, disp: FrameDisplacement): RectF {
         val safeScale = if (disp.scaleFactor.isFinite()) disp.scaleFactor.coerceIn(0.88f, 1.14f) else 1f
         val hasScale = abs(safeScale - 1f) >= 0.008f
-        if (disp.confidence <= 0f || (!hasScale && abs(disp.dxNorm) < 1e-5f && abs(disp.dyNorm) < 1e-5f)) {
+        if (disp.confidence < MIN_RELIABLE_CONFIDENCE || (!hasScale && abs(disp.dxNorm) < 1e-5f && abs(disp.dyNorm) < 1e-5f)) {
             return RectF(normBounds)
         }
         val w = (normBounds.width() * if (hasScale) safeScale else 1f).coerceIn(0.004f, 1f)
@@ -136,6 +136,7 @@ class OpticalFlowFaceTracker(
         const val DEFAULT_GRID_WIDTH = 160
         const val DEFAULT_PATCH_RADIUS_PX = 3
         const val DEFAULT_SEARCH_RADIUS_PX = 10
+        const val MIN_RELIABLE_CONFIDENCE = 0.40f
 
         /**
          * Pure sparse SAD block matcher over 5 facial anchor points (left/right eye, brow, nose, mouth).

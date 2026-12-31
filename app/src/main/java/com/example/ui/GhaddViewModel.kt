@@ -521,7 +521,7 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                 isProcessing = false,
                 isAnalyzingVideo = false,
                 videoUri = uri,
-                message = "تشغيل وتتبع لحظي بمرور واحد • تدقيق خلفي كل 1800ms"
+                message = "تشغيل وتتبع لحظي بمرور واحد • تدقيق خلفي كل 1000ms"
             )
         }
     }
@@ -530,14 +530,15 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
      * Builds a single-pass zero-rewind per-frame tracker used directly inside
      * [BlurredVideoExporter]: tracks every frame ONCE in forward order using sparse
      * SAD optical flow + Kalman smoothing while refreshing heavy gender/appearance
-     * auditing on the 1800ms background cadence (and immediately for unseen faces).
+     * auditing on the 1000ms background cadence (and immediately for unseen faces).
      */
     private fun buildSinglePassVideoTracker(
         activeSettings: AppSettings
     ): (Bitmap, Long) -> List<GroupedBlurRegion> {
         val opticalFlow = com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker()
         val coordinators = HashMap<String, com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator>()
-        val auditCadence = com.example.shared.ScreenReadAuditCadenceController()
+        val auditCadence = com.example.shared.ScreenReadAuditCadenceController(auditIntervalMs = 1000L)
+        val aiFaceGuard = com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuard(holdGraceMs = 180L)
         var cachedGroups: List<GroupedBlurRegion> = emptyList()
         val idMatcher = com.aistudio.ghaddalbasar.khfpzm.ai.MultiFaceTrackMatcher(expireAfterMs = 110L)
         var lastPoseRefreshMs = 0L
@@ -634,6 +635,61 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                         coordinators.remove(id)
                     }
                 }
+                val guardObs = ArrayList<com.aistudio.ghaddalbasar.khfpzm.guard.FaceGuardObservation>(result.masks.size)
+                val activeNumIds = ArrayList<Int>(outGroups.size)
+                val activeBoundsMap = HashMap<Int, android.graphics.RectF>(outGroups.size)
+                val groupIdByRawIndex = HashMap<Int, Int>(outGroups.size)
+                for (g in outGroups) {
+                    val numId = g.groupId.substringAfter("face_").toIntOrNull() ?: continue
+                    activeNumIds.add(numId)
+                    activeBoundsMap[numId] = g.bounds
+                    val nearestIdx = result.masks.indices.minByOrNull { idx ->
+                        val rm = result.masks[idx].targetNormBounds
+                        kotlin.math.abs(rm.centerX() - g.bounds.centerX()) +
+                            kotlin.math.abs(rm.centerY() - g.bounds.centerY())
+                    }
+                    if (nearestIdx != null) groupIdByRawIndex[nearestIdx] = numId
+                }
+                result.masks.forEachIndexed { idx, m ->
+                    val alignedId = groupIdByRawIndex[idx] ?: m.trackingId
+                    guardObs.add(
+                        com.aistudio.ghaddalbasar.khfpzm.guard.FaceGuardObservation(
+                            trackId = alignedId,
+                            normBounds = m.targetNormBounds,
+                            gender = m.gender,
+                            confidence = m.appearanceConfidence,
+                            isRevealingOverride = m.isOverrideLingerieBody,
+                            beardMustacheScore = m.beardMustacheScore
+                        )
+                    )
+                }
+                val guardCmds = aiFaceGuard.evaluate(
+                    com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardSnapshot(
+                        timestampMs = tMs,
+                        personFilter = activeSettings.personFilter,
+                        observations = guardObs,
+                        activeTrackIds = activeNumIds,
+                        activeBounds = activeBoundsMap,
+                        isStaticFrame = false
+                    )
+                )
+                for (cmd in guardCmds) {
+                    when (cmd.action) {
+                        com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardAction.UPDATE_MASK_POSITION,
+                        com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardAction.RESIZE_MASK_TO_FACE,
+                        com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardAction.REASSIGN_TRACK_MASK -> {
+                            val target = cmd.targetBounds ?: continue
+                            val targetGroupId = "face_${cmd.trackId}"
+                            val i = outGroups.indexOfFirst { it.groupId == targetGroupId }
+                            if (i >= 0) outGroups[i] = outGroups[i].copy(bounds = target)
+                        }
+                        com.aistudio.ghaddalbasar.khfpzm.guard.AiFaceGuardAction.REMOVE_NON_SELECTED_MASK -> {
+                            val targetGroupId = "face_${cmd.trackId}"
+                            outGroups.removeAll { it.groupId == targetGroupId }
+                        }
+                        else -> Unit
+                    }
+                }
                 auditCadence.pruneMissingTracks(seenIds)
                 if (runDeepAudit) {
                     auditCadence.recordDeepAudit(tMs, seenIds)
@@ -649,7 +705,11 @@ class GhaddViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.FrameDisplacement(0f, 0f, 0f)
                     }
-                    val movedBounds = opticalFlow.shiftRect(g.bounds, disp)
+                    val movedBounds = if (disp.confidence >= com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.MIN_RELIABLE_CONFIDENCE) {
+                        opticalFlow.shiftRect(g.bounds, disp)
+                    } else {
+                        android.graphics.RectF(g.bounds)
+                    }
                     val coord = coordinators.getOrPut(g.groupId) {
                         com.aistudio.ghaddalbasar.khfpzm.ai.SingleLayerBlurCoordinator(holdTimeoutMs = 110L)
                     }

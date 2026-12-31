@@ -102,7 +102,7 @@ class ScreenShieldService : Service() {
     private val smartLockTracker = SmartLockTracker()
     private val aiFaceGuard = AiFaceGuard()
     private val opticalFlow = com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker()
-    private val auditCadence = com.example.shared.ScreenReadAuditCadenceController()
+    private val auditCadence = com.example.shared.ScreenReadAuditCadenceController(auditIntervalMs = SHIELD_PERIODIC_AUDIT_INTERVAL_MS)
     private val holdLockAbsence = com.example.shared.HoldLockAbsenceController()
     private val activeFullBodyById = ConcurrentHashMap<String, Boolean>()
     @Volatile
@@ -382,18 +382,23 @@ class ScreenShieldService : Service() {
                         lastVerifiedMasks = mergedMasks
                         mergedMasks
                     } else {
-                        // Fast zero-delay optical-flow shift between 1800ms background deep audits.
+                        // Fast zero-delay optical-flow tracking between 1-second background deep audits.
+                        // Shifts ONLY when optical-flow confidence is reliable (zero random drift).
                         val shifted = lastVerifiedMasks.map { m ->
                             val disp = if (lumaInfo != null) {
                                 opticalFlow.trackDisplacement(lumaInfo.first, lumaInfo.second.first, lumaInfo.second.second, m.targetNormBounds)
                             } else {
                                 com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.FrameDisplacement(0f, 0f, 0f)
                             }
-                            val moved = opticalFlow.shiftRect(m.targetNormBounds, disp)
-                            m.copy(
-                                targetNormBounds = moved,
-                                targetNormContour = SingleLayerBlurCoordinator.transformContour(m.targetNormContour, m.targetNormBounds, moved)
-                            )
+                            if (disp.confidence >= com.aistudio.ghaddalbasar.khfpzm.ai.OpticalFlowFaceTracker.MIN_RELIABLE_CONFIDENCE) {
+                                val moved = opticalFlow.shiftRect(m.targetNormBounds, disp)
+                                m.copy(
+                                    targetNormBounds = moved,
+                                    targetNormContour = SingleLayerBlurCoordinator.transformContour(m.targetNormContour, m.targetNormBounds, moved)
+                                )
+                            } else {
+                                m
+                            }
                         }
                         lastVerifiedMasks = shifted
                         shifted
@@ -805,6 +810,7 @@ class ScreenShieldService : Service() {
         private const val CHANNEL_ID = "ghadd_shield_channel"
         private const val NOTIFICATION_ID = 4401
         private const val HOLD_LOCK_TIMEOUT_MS = 2100L
+        const val SHIELD_PERIODIC_AUDIT_INTERVAL_MS = 1000L
 
         private val _statusFlow = MutableStateFlow(ScreenShieldStatus.STOPPED)
         val statusFlow: StateFlow<ScreenShieldStatus> = _statusFlow.asStateFlow()
@@ -1019,17 +1025,9 @@ private class SingleLayerBlurOverlayView(context: Context) : View(context) {
                         boxPaint.shader = null
                         boxPaint.color = Color.argb(235, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
                     } else {
-                        val (topRgb, midRgb, botRgb) = BlurRenderer.computeShieldGradientGrayColors(rgbColor)
-                        boxPaint.shader = android.graphics.LinearGradient(
-                            drawRect.left, drawRect.top + inset, drawRect.left, drawRect.bottom - inset,
-                            intArrayOf(
-                                Color.argb(218, Color.red(topRgb), Color.green(topRgb), Color.blue(topRgb)),
-                                Color.argb(232, Color.red(midRgb), Color.green(midRgb), Color.blue(midRgb)),
-                                Color.argb(242, Color.red(botRgb), Color.green(botRgb), Color.blue(botRgb))
-                            ),
-                            floatArrayOf(0f, 0.50f, 1f),
-                            android.graphics.Shader.TileMode.CLAMP
-                        )
+                        // Uniform translucent color-preserving fallback (zero fixed vertical gray gradient veil).
+                        boxPaint.shader = null
+                        boxPaint.color = Color.argb(234, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor))
                     }
                     if (applyTilt) {
                         canvas.save()
